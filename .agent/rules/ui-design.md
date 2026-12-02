@@ -1,0 +1,12 @@
+# UI & Design System Rules
+- **Architecture:** Mobile-first Progressive Web App (PWA) using Next.js (App Router), TypeScript, Tailwind CSS, and shadcn/ui.
+- **Viewport Constraint:** Wrap the main application layout in a centered mobile shell (`max-w-md mx-auto min-h-screen bg-[#09090B] text-[#FAFAFA] border-x border-[#27272A]`) so it renders like a native phone screen on desktop and fills the screen on mobile.
+- **Color Palette (Strict):**
+  - Background: `#09090B`
+  - Elevated Cards: `#18181B` with `1px solid #27272A` borders and `rounded-2xl` corners.
+  - Primary Accent (Calories / Primary CTA): `#10B981` (Emerald)
+  - Secondary Accent (Protein / Charts): `#8B5CF6` (Violet)
+  - Muted Text: `#A1A1AA`
+- **Navigation:** Fixed bottom navigation bar (`h-16`) with 4 tabs (`Today`, `Log`, `Weight`, `Goals`) and a centered floating `+` action button. Never use a top hamburger menu.
+- **Typography & Numbers:** Use `tabular-nums` on all calorie, macro, and weight readouts so numbers never jitter when updating.
+- **No Unsolicited Libraries:** Do not install heavy CSS frameworks; stick strictly to Tailwind utility classes, Lucide icons, and Recharts.
