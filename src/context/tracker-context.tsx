@@ -2,35 +2,58 @@
 
 import React, {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import type { User } from "@supabase/supabase-js";
 import {
   computeWeightSeries,
-  INITIAL_GOALS,
-  INITIAL_MEALS,
-  INITIAL_WEIGHTS,
-  MEAL_PRESETS,
+  EMPTY_GOALS,
+  EMPTY_USER_PROFILE,
 } from "@/lib/mock-data";
+import { THEME_CSS_VARS } from "@/lib/media-catalog";
+import {
+  clampHydrationMl,
+  resolveLatestWeightKg,
+  upsertWeightEntry,
+} from "@/lib/nutrition-utils";
+import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { isSupabaseConfigured } from "@/lib/supabase/config";
 import type {
+  AiGoalRecommendation,
+  AppTheme,
+  AuthUserInfo,
+  MealCategory,
   MealEntry,
   MealIngredient,
   MealPreset,
+  PrimaryGoal,
   UserGoals,
+  UserProfile,
   WeightChartPoint,
   WeightEntry,
+  WeightUnit,
 } from "@/lib/types";
 
 const STORAGE_KEY = "caloriepulse_state_v1";
+const PENDING_PLAN_KEY = "caloriepulse_pending_plan_v1";
+const USER_PRESETS_PREFIX = "caloriepulse_presets_v1_";
+const USER_PREFS_PREFIX = "caloriepulse_prefs_v1_";
+const USER_HYDRATION_PREFIX = "caloriepulse_hydration_v1_";
+const KNOWN_USER_KEY = "caloriepulse_known_user_v1";
+const DEFAULT_HYDRATION_GOAL_ML = 2000;
 
 interface PersistedState {
   meals: MealEntry[];
   weights: WeightEntry[];
   goals: UserGoals;
   presets?: MealPreset[];
+  userProfile?: UserProfile;
+  aiRecommendation?: AiGoalRecommendation | null;
 }
 
 interface AddMealInput {
@@ -54,29 +77,83 @@ interface AddPresetInput {
 }
 
 interface TrackerContextValue {
+  isLoaded: boolean;
+  supabaseReady: boolean;
+  isKnownUser: boolean;
+  isRedoingOnboarding: boolean;
+  authUser: AuthUserInfo | null;
   meals: MealEntry[];
   presets: MealPreset[];
   weights: WeightEntry[];
   weightSeries: WeightChartPoint[];
   goals: UserGoals;
+  userProfile: UserProfile;
+  aiRecommendation: AiGoalRecommendation | null;
   totals: {
     calories: number;
     protein: number;
     carbs: number;
     fat: number;
   };
+  hydrationMl: number;
+  hydrationGoalMl: number;
+  weightUnit: WeightUnit;
+  theme: AppTheme;
+  customAvatarUrl: string | null;
+  effectiveAvatarUrl: string | null;
+  addHydration: (deltaMl: number) => void;
+  updateHydrationGoal: (goalMl: number) => void;
+  setWeightUnit: (unit: WeightUnit) => void;
+  setTheme: (next: AppTheme) => void;
+  setCustomAvatar: (url: string | null) => void;
   addMeal: (meal: AddMealInput) => void;
   deleteMeal: (id: string) => void;
   addPreset: (preset: AddPresetInput) => void;
   logWeight: (weightKg: number, date?: string) => void;
   updateGoals: (nextGoals: UserGoals) => void;
+  updateUserProfile: (patch: Partial<UserProfile>) => void;
+  setAiRecommendation: (rec: AiGoalRecommendation | null) => void;
+  savePendingPlan: (rec: AiGoalRecommendation) => void;
+  applyAiRecommendation: (rec: AiGoalRecommendation) => void;
+  signInWithGoogle: () => Promise<{ error?: string }>;
+  signInWithEmail: (
+    email: string,
+    password: string
+  ) => Promise<{ error?: string }>;
+  signUpWithEmail: (
+    email: string,
+    password: string
+  ) => Promise<{ error?: string; needsConfirmation?: boolean }>;
+  signOut: () => Promise<void>;
+  resetOnboarding: () => void;
+  cancelRedoOnboarding: () => void;
+  resetFirstLaunch: () => void;
 }
 
 const TrackerContext = createContext<TrackerContextValue | null>(null);
 
+function getTodayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 function formatCurrentTime(): string {
   const now = new Date();
   return now.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+function formatTimeFromIso(isoTimestamp?: string | null): string {
+  if (!isoTimestamp) return formatCurrentTime();
+  const dt = new Date(isoTimestamp);
+  if (Number.isNaN(dt.getTime())) return formatCurrentTime();
+  return dt.toLocaleTimeString([], {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
@@ -90,6 +167,27 @@ function formatDateLabel(isoDate: string): string {
     month: "short",
     day: "numeric",
   });
+}
+
+function mapSupabaseUser(user: User | null): AuthUserInfo | null {
+  if (!user) return null;
+  const meta = user.user_metadata ?? {};
+  return {
+    id: user.id,
+    email: user.email ?? "",
+    fullName:
+      (typeof meta.full_name === "string" && meta.full_name) ||
+      (typeof meta.name === "string" && meta.name) ||
+      null,
+    avatarUrl:
+      (typeof meta.avatar_url === "string" && meta.avatar_url) ||
+      (typeof meta.picture === "string" && meta.picture) ||
+      null,
+    provider:
+      typeof user.app_metadata?.provider === "string"
+        ? user.app_metadata.provider
+        : null,
+  };
 }
 
 function readStoredState(): PersistedState | null {
@@ -111,6 +209,12 @@ function readStoredState(): PersistedState | null {
         weights: parsed.weights,
         goals: parsed.goals,
         presets: Array.isArray(parsed.presets) ? parsed.presets : undefined,
+        userProfile:
+          parsed.userProfile &&
+          typeof parsed.userProfile.onboardingCompleted === "boolean"
+            ? { ...EMPTY_USER_PROFILE, ...parsed.userProfile }
+            : undefined,
+        aiRecommendation: parsed.aiRecommendation ?? null,
       };
     }
     return null;
@@ -119,52 +223,609 @@ function readStoredState(): PersistedState | null {
   }
 }
 
-export function TrackerProvider({ children }: { children: React.ReactNode }) {
-  const [meals, setMeals] = useState<MealEntry[]>(INITIAL_MEALS);
-  const [presets, setPresets] = useState<MealPreset[]>(MEAL_PRESETS);
-  const [weights, setWeights] = useState<WeightEntry[]>(INITIAL_WEIGHTS);
-  const [goals, setGoals] = useState<UserGoals>(INITIAL_GOALS);
-  const hasHydratedRef = useRef(false);
+function readUserPresets(userId: string): MealPreset[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(`${USER_PRESETS_PREFIX}${userId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as MealPreset[]) : [];
+  } catch {
+    return [];
+  }
+}
 
-  // Hydrate persisted state on client mount and keep synced across tabs
-  useEffect(() => {
-    const saved = readStoredState();
-    if (saved) {
-      setMeals(saved.meals);
-      setWeights(saved.weights);
-      setGoals(saved.goals);
-      if (saved.presets) {
-        setPresets(saved.presets);
-      }
+function writeUserPresets(userId: string, nextPresets: MealPreset[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      `${USER_PRESETS_PREFIX}${userId}`,
+      JSON.stringify(nextPresets)
+    );
+  } catch {
+    // ignore
+  }
+}
+
+interface UserPrefs {
+  weightUnit: WeightUnit;
+  hydrationGoalMl: number;
+  theme: AppTheme;
+  customAvatarUrl: string | null;
+}
+
+function readUserPrefs(scopeKey: string): UserPrefs {
+  if (typeof window === "undefined") {
+    return {
+      weightUnit: "kg",
+      hydrationGoalMl: DEFAULT_HYDRATION_GOAL_ML,
+      theme: "light",
+      customAvatarUrl: null,
+    };
+  }
+  try {
+    const raw = window.localStorage.getItem(`${USER_PREFS_PREFIX}${scopeKey}`);
+    if (!raw) {
+      return {
+        weightUnit: "kg",
+        hydrationGoalMl: DEFAULT_HYDRATION_GOAL_ML,
+        theme: "light",
+        customAvatarUrl: null,
+      };
     }
-    hasHydratedRef.current = true;
+    const parsed = JSON.parse(raw) as Partial<UserPrefs>;
+    const validTheme: AppTheme =
+      parsed.theme === "dark" || parsed.theme === "midnight"
+        ? parsed.theme
+        : "light";
+    return {
+      weightUnit: parsed.weightUnit === "lbs" ? "lbs" : "kg",
+      hydrationGoalMl:
+        typeof parsed.hydrationGoalMl === "number" &&
+        parsed.hydrationGoalMl >= 500
+          ? Math.min(6000, Math.round(parsed.hydrationGoalMl))
+          : DEFAULT_HYDRATION_GOAL_ML,
+      theme: validTheme,
+      customAvatarUrl:
+        typeof parsed.customAvatarUrl === "string" &&
+        parsed.customAvatarUrl.trim().length > 0
+          ? parsed.customAvatarUrl
+          : null,
+    };
+  } catch {
+    return {
+      weightUnit: "kg",
+      hydrationGoalMl: DEFAULT_HYDRATION_GOAL_ML,
+      theme: "light",
+      customAvatarUrl: null,
+    };
+  }
+}
+
+function writeUserPrefs(scopeKey: string, prefs: UserPrefs): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      `${USER_PREFS_PREFIX}${scopeKey}`,
+      JSON.stringify(prefs)
+    );
+  } catch {
+    // ignore
+  }
+}
+
+function readDailyHydration(scopeKey: string, dateIso: string): number {
+  if (typeof window === "undefined") return 0;
+  try {
+    const raw = window.localStorage.getItem(
+      `${USER_HYDRATION_PREFIX}${scopeKey}_${dateIso}`
+    );
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeDailyHydration(
+  scopeKey: string,
+  dateIso: string,
+  ml: number
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      `${USER_HYDRATION_PREFIX}${scopeKey}_${dateIso}`,
+      String(Math.max(0, Math.round(ml)))
+    );
+  } catch {
+    // ignore
+  }
+}
+
+function readPendingPlan(): AiGoalRecommendation | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw =
+      window.sessionStorage.getItem(PENDING_PLAN_KEY) ??
+      window.localStorage.getItem(PENDING_PLAN_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as AiGoalRecommendation;
+  } catch {
+    return null;
+  }
+}
+
+function clearPendingPlan(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(PENDING_PLAN_KEY);
+    window.localStorage.removeItem(PENDING_PLAN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function markKnownUser(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(KNOWN_USER_KEY, "true");
+  } catch {
+    // ignore
+  }
+}
+
+function readKnownUser(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(KNOWN_USER_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function clearKnownUser(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(KNOWN_USER_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function generateUuid(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+export function TrackerProvider({ children }: { children: React.ReactNode }) {
+  const supabaseReady = isSupabaseConfigured();
+
+  // Zero dummy data anywhere — every array and target starts clean
+  const [isLoaded, setIsLoaded] = useState(false);
+  const [isKnownUser, setIsKnownUser] = useState(false);
+  const [isRedoingOnboarding, setIsRedoingOnboarding] = useState(false);
+  const [authUser, setAuthUser] = useState<AuthUserInfo | null>(null);
+  const [meals, setMeals] = useState<MealEntry[]>([]);
+  const [presets, setPresets] = useState<MealPreset[]>([]);
+  const [weights, setWeights] = useState<WeightEntry[]>([]);
+  const [goals, setGoals] = useState<UserGoals>(EMPTY_GOALS);
+  const [userProfile, setUserProfile] =
+    useState<UserProfile>(EMPTY_USER_PROFILE);
+  const [aiRecommendation, setAiRecommendation] =
+    useState<AiGoalRecommendation | null>(null);
+  const [hydrationMl, setHydrationMl] = useState(0);
+  const [hydrationGoalMl, setHydrationGoalMl] = useState(
+    DEFAULT_HYDRATION_GOAL_ML
+  );
+  const [weightUnit, setWeightUnitState] = useState<WeightUnit>("kg");
+  const [theme, setThemeState] = useState<AppTheme>("light");
+  const [customAvatarUrl, setCustomAvatarState] = useState<string | null>(null);
+
+  const hasHydratedRef = useRef(false);
+  const authUserRef = useRef<AuthUserInfo | null>(null);
+  const weightsRef = useRef<WeightEntry[]>([]);
+  const userProfileRef = useRef<UserProfile>(EMPTY_USER_PROFILE);
+  const aiRecRef = useRef<AiGoalRecommendation | null>(null);
+
+  authUserRef.current = authUser;
+  weightsRef.current = weights;
+  userProfileRef.current = userProfile;
+  aiRecRef.current = aiRecommendation;
+
+  const persistProfileToSupabase = useCallback(
+    async (
+      userId: string,
+      profile: UserProfile,
+      nextGoals: UserGoals,
+      rec: AiGoalRecommendation | null
+    ) => {
+      const supabase = getSupabaseBrowserClient();
+      if (!supabase) return;
+
+      const { error } = await supabase.from("profiles").upsert(
+        {
+          id: userId,
+          age: profile.age,
+          height_cm: profile.heightCm,
+          current_weight_kg: profile.currentWeightKg,
+          target_weight_kg: nextGoals.goalWeightKg,
+          activity_level: profile.activityLevel,
+          primary_goal: profile.primaryGoal,
+          meal_frequency: profile.mealFrequency,
+          sleep_hours: profile.sleepHours,
+          dietary_notes: profile.dietaryNotes,
+          daily_calories: nextGoals.dailyCalories,
+          protein_g: nextGoals.dailyProtein,
+          carbs_g: nextGoals.dailyCarbs ?? rec?.carbs_g ?? 0,
+          fat_g: nextGoals.dailyFat ?? rec?.fat_g ?? 0,
+          estimated_weekly_change_kg: rec?.estimated_weekly_change_kg ?? 0,
+          meal_split_advice: rec?.meal_split_advice ?? "",
+          ai_rationale: rec?.ai_rationale ?? "",
+          onboarding_completed: profile.onboardingCompleted,
+        },
+        { onConflict: "id" }
+      );
+
+      if (error) {
+        console.error("Supabase profile sync error:", error.message);
+      }
+    },
+    []
+  );
+
+  // Hydrate authenticated user strictly from Supabase (zero dummy data)
+  const syncAuthenticatedUser = useCallback(
+    async (user: User) => {
+      const supabase = getSupabaseBrowserClient();
+      const mapped = mapSupabaseUser(user);
+      setAuthUser(mapped);
+      markKnownUser();
+      setIsKnownUser(true);
+
+      setMeals([]);
+      setWeights([]);
+      setPresets(readUserPresets(user.id));
+      const prefs = readUserPrefs(user.id);
+      setWeightUnitState(prefs.weightUnit);
+      setHydrationGoalMl(prefs.hydrationGoalMl);
+      setThemeState(prefs.theme);
+      setCustomAvatarState(prefs.customAvatarUrl);
+      setHydrationMl(readDailyHydration(user.id, getTodayIsoDate()));
+
+      if (!supabase) return;
+
+      const todayIso = getTodayIsoDate();
+      const pendingPlan = readPendingPlan();
+
+      if (pendingPlan) {
+        clearPendingPlan();
+
+        const nextProfile: UserProfile = {
+          ...pendingPlan.extracted_profile,
+          onboardingCompleted: true,
+        };
+        const nextGoals: UserGoals = {
+          dailyCalories: pendingPlan.daily_calories,
+          dailyProtein: pendingPlan.protein_g,
+          dailyCarbs: pendingPlan.carbs_g,
+          dailyFat: pendingPlan.fat_g,
+          goalWeightKg: pendingPlan.extracted_profile.targetWeightKg,
+        };
+
+        setUserProfile(nextProfile);
+        setGoals(nextGoals);
+        setAiRecommendation(pendingPlan);
+        setIsRedoingOnboarding(false);
+
+        await persistProfileToSupabase(
+          user.id,
+          nextProfile,
+          nextGoals,
+          pendingPlan
+        );
+
+        if (nextProfile.currentWeightKg > 0) {
+          await supabase.from("weight_logs").upsert(
+            {
+              user_id: user.id,
+              date: todayIso,
+              weight_kg: Number(nextProfile.currentWeightKg.toFixed(1)),
+            },
+            { onConflict: "user_id,date" }
+          );
+        }
+      }
+
+      const [profileRes, mealsRes, weightsRes] = await Promise.all([
+        supabase.from("profiles").select("*").eq("id", user.id).maybeSingle(),
+        supabase
+          .from("meal_logs")
+          .select("*")
+          .eq("user_id", user.id)
+          .eq("date", todayIso)
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("weight_logs")
+          .select("*")
+          .eq("user_id", user.id)
+          .order("date", { ascending: true })
+          .limit(30),
+      ]);
+
+      if (!pendingPlan) {
+        if (profileRes.data) {
+          const row = profileRes.data;
+          const loadedProfile: UserProfile = {
+            age: Number(row.age ?? 0),
+            heightCm: Number(row.height_cm ?? 0),
+            currentWeightKg: Number(row.current_weight_kg ?? 0),
+            targetWeightKg: Number(row.target_weight_kg ?? 0),
+            activityLevel: String(row.activity_level ?? ""),
+            primaryGoal: (row.primary_goal as PrimaryGoal) ?? "cut",
+            mealFrequency: String(row.meal_frequency ?? ""),
+            sleepHours: String(row.sleep_hours ?? ""),
+            dietaryNotes: String(row.dietary_notes ?? ""),
+            onboardingCompleted: Boolean(row.onboarding_completed),
+          };
+          const loadedGoals: UserGoals = {
+            dailyCalories: Number(row.daily_calories ?? 0),
+            dailyProtein: Number(row.protein_g ?? 0),
+            dailyCarbs: Number(row.carbs_g ?? 0),
+            dailyFat: Number(row.fat_g ?? 0),
+            goalWeightKg: Number(row.target_weight_kg ?? 0),
+          };
+
+          setUserProfile(loadedProfile);
+          setGoals(loadedGoals);
+          // Existing user with completed profile goes straight into their account
+          setIsRedoingOnboarding(!loadedProfile.onboardingCompleted);
+
+          if (row.ai_rationale || row.meal_split_advice) {
+            setAiRecommendation({
+              extracted_profile: {
+                age: loadedProfile.age,
+                heightCm: loadedProfile.heightCm,
+                currentWeightKg: loadedProfile.currentWeightKg,
+                targetWeightKg: loadedProfile.targetWeightKg,
+                activityLevel: loadedProfile.activityLevel,
+                primaryGoal: loadedProfile.primaryGoal,
+                mealFrequency: loadedProfile.mealFrequency,
+                sleepHours: loadedProfile.sleepHours,
+                dietaryNotes: loadedProfile.dietaryNotes,
+              },
+              daily_calories: loadedGoals.dailyCalories,
+              protein_g: loadedGoals.dailyProtein,
+              carbs_g: loadedGoals.dailyCarbs ?? 0,
+              fat_g: loadedGoals.dailyFat ?? 0,
+              estimated_weekly_change_kg: Number(
+                row.estimated_weekly_change_kg ?? 0
+              ),
+              meal_split_advice: String(row.meal_split_advice ?? ""),
+              ai_rationale: String(row.ai_rationale ?? ""),
+            });
+          } else {
+            setAiRecommendation(null);
+          }
+        } else {
+          if (profileRes.error) {
+            console.error(
+              "Supabase profiles query error:",
+              profileRes.error.message
+            );
+          }
+          // Brand-new account with no profile row yet -> propose building their plan!
+          setUserProfile(EMPTY_USER_PROFILE);
+          setGoals(EMPTY_GOALS);
+          setAiRecommendation(null);
+          setIsRedoingOnboarding(true);
+        }
+      }
+
+      if (!mealsRes.error && Array.isArray(mealsRes.data)) {
+        const mappedMeals: MealEntry[] = mealsRes.data.map((row) => ({
+          id: String(row.id),
+          name: String(row.name),
+          category: (row.meal_type as MealCategory) ?? "Snack",
+          time: formatTimeFromIso(row.created_at),
+          calories: Number(row.calories ?? 0),
+          protein: Number(row.protein ?? 0),
+          carbs: Number(row.carbs ?? 0),
+          fat: Number(row.fat ?? 0),
+          ingredients: Array.isArray(row.ingredients_json)
+            ? (row.ingredients_json as MealIngredient[])
+            : undefined,
+        }));
+        setMeals(mappedMeals);
+      } else {
+        if (mealsRes.error) {
+          console.error("Supabase meal_logs query error:", mealsRes.error.message);
+        }
+        setMeals([]);
+      }
+
+      if (!weightsRes.error && Array.isArray(weightsRes.data)) {
+        if (weightsRes.data.length > 0) {
+          const mappedWeights: WeightEntry[] = weightsRes.data.map((row) => ({
+            id: String(row.id),
+            date: String(row.date),
+            label: formatDateLabel(String(row.date)),
+            weightKg: Number(row.weight_kg),
+          }));
+          setWeights(mappedWeights);
+          const syncedLatestKg = resolveLatestWeightKg(mappedWeights, 0);
+          if (syncedLatestKg > 0) {
+            setUserProfile((prev) =>
+              prev.currentWeightKg === syncedLatestKg
+                ? prev
+                : { ...prev, currentWeightKg: syncedLatestKg }
+            );
+          }
+        } else if (pendingPlan?.extracted_profile.currentWeightKg) {
+          setWeights([
+            {
+              id: `w-${todayIso}`,
+              date: todayIso,
+              label: formatDateLabel(todayIso),
+              weightKg: pendingPlan.extracted_profile.currentWeightKg,
+            },
+          ]);
+        } else {
+          setWeights([]);
+        }
+      } else {
+        if (weightsRes.error) {
+          console.error(
+            "Supabase weight_logs query error:",
+            weightsRes.error.message
+          );
+        }
+        setWeights([]);
+      }
+    },
+    [persistProfileToSupabase]
+  );
+
+  // Initial hydration
+  useEffect(() => {
+    let active = true;
+
+    const init = async () => {
+      setIsKnownUser(readKnownUser());
+
+      if (!supabaseReady) {
+        const saved = readStoredState();
+        if (saved) {
+          setMeals(saved.meals);
+          setWeights(saved.weights);
+          setGoals(saved.goals);
+          if (saved.presets) setPresets(saved.presets);
+          if (saved.userProfile) setUserProfile(saved.userProfile);
+          if (saved.aiRecommendation !== undefined) {
+            setAiRecommendation(saved.aiRecommendation);
+          }
+        }
+        const localPrefs = readUserPrefs("local");
+        setWeightUnitState(localPrefs.weightUnit);
+        setHydrationGoalMl(localPrefs.hydrationGoalMl);
+        setThemeState(localPrefs.theme);
+        setCustomAvatarState(localPrefs.customAvatarUrl);
+        setHydrationMl(readDailyHydration("local", getTodayIsoDate()));
+      }
+
+      const supabase = getSupabaseBrowserClient();
+      if (supabase) {
+        try {
+          const {
+            data: { session },
+          } = await supabase.auth.getSession();
+
+          if (active && session?.user) {
+            await syncAuthenticatedUser(session.user);
+          } else if (active) {
+            setAuthUser(null);
+            setMeals([]);
+            setWeights([]);
+            setPresets([]);
+            setGoals(EMPTY_GOALS);
+            setAiRecommendation(null);
+            setUserProfile(EMPTY_USER_PROFILE);
+          }
+        } catch (err) {
+          console.error("Supabase session init error:", err);
+        }
+      }
+
+      if (active) {
+        hasHydratedRef.current = true;
+        setIsLoaded(true);
+      }
+    };
+
+    void init();
+
+    const supabase = getSupabaseBrowserClient();
+    const authSub = supabase?.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      if (event === "SIGNED_IN" && session?.user) {
+        void syncAuthenticatedUser(session.user);
+      } else if (event === "SIGNED_OUT") {
+        setAuthUser(null);
+        setMeals([]);
+        setWeights([]);
+        setPresets([]);
+        setGoals(EMPTY_GOALS);
+        setUserProfile(EMPTY_USER_PROFILE);
+        setAiRecommendation(null);
+        setIsRedoingOnboarding(false);
+      }
+    });
 
     const handleStorage = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY) return;
+      if (supabaseReady || event.key !== STORAGE_KEY || authUserRef.current) {
+        return;
+      }
       const updated = readStoredState();
       if (updated) {
         setMeals(updated.meals);
         setWeights(updated.weights);
         setGoals(updated.goals);
-        if (updated.presets) {
-          setPresets(updated.presets);
+        if (updated.presets) setPresets(updated.presets);
+        if (updated.userProfile) setUserProfile(updated.userProfile);
+        if (updated.aiRecommendation !== undefined) {
+          setAiRecommendation(updated.aiRecommendation);
         }
       }
     };
     window.addEventListener("storage", handleStorage);
-    return () => window.removeEventListener("storage", handleStorage);
-  }, []);
 
-  // Persist changes to localStorage after initial hydration
+    return () => {
+      active = false;
+      authSub?.data.subscription.unsubscribe();
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, [supabaseReady, syncAuthenticatedUser]);
+
   useEffect(() => {
     if (!hasHydratedRef.current) return;
+    if (supabaseReady) {
+      if (authUser) {
+        writeUserPresets(authUser.id, presets);
+      }
+      return;
+    }
     try {
-      const payload: PersistedState = { meals, presets, weights, goals };
+      const payload: PersistedState = {
+        meals,
+        presets,
+        weights,
+        goals,
+        userProfile,
+        aiRecommendation,
+      };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
-      // Ignore storage quota or private-mode errors
+      // ignore
     }
-  }, [meals, presets, weights, goals]);
+  }, [
+    supabaseReady,
+    authUser,
+    meals,
+    presets,
+    weights,
+    goals,
+    userProfile,
+    aiRecommendation,
+  ]);
 
   const totals = useMemo(() => {
     return meals.reduce(
@@ -180,9 +841,84 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
 
   const weightSeries = useMemo(() => computeWeightSeries(weights), [weights]);
 
+  const addHydration = (deltaMl: number) => {
+    const scope = authUserRef.current?.id ?? "local";
+    const todayIso = getTodayIsoDate();
+    setHydrationMl((prev) => {
+      const next = clampHydrationMl(prev, deltaMl);
+      writeDailyHydration(scope, todayIso, next);
+      return next;
+    });
+  };
+
+  // Sync selected theme to <html> classes, data-theme, and CSS custom properties
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    root.dataset.theme = theme;
+    root.classList.remove("dark", "theme-dark", "theme-midnight");
+    if (theme === "dark") {
+      root.classList.add("dark", "theme-dark");
+    } else if (theme === "midnight") {
+      root.classList.add("dark", "theme-midnight");
+    }
+    const vars = THEME_CSS_VARS[theme];
+    for (const [key, value] of Object.entries(vars)) {
+      root.style.setProperty(key, value);
+    }
+  }, [theme]);
+
+  const updateHydrationGoal = (goalMl: number) => {
+    const clamped = Math.min(6000, Math.max(500, Math.round(goalMl)));
+    const scope = authUserRef.current?.id ?? "local";
+    setHydrationGoalMl(clamped);
+    writeUserPrefs(scope, {
+      weightUnit,
+      hydrationGoalMl: clamped,
+      theme,
+      customAvatarUrl,
+    });
+  };
+
+  const setWeightUnit = (unit: WeightUnit) => {
+    const scope = authUserRef.current?.id ?? "local";
+    setWeightUnitState(unit);
+    writeUserPrefs(scope, {
+      weightUnit: unit,
+      hydrationGoalMl,
+      theme,
+      customAvatarUrl,
+    });
+  };
+
+  const setTheme = (nextTheme: AppTheme) => {
+    const scope = authUserRef.current?.id ?? "local";
+    setThemeState(nextTheme);
+    writeUserPrefs(scope, {
+      weightUnit,
+      hydrationGoalMl,
+      theme: nextTheme,
+      customAvatarUrl,
+    });
+  };
+
+  const setCustomAvatar = (url: string | null) => {
+    const scope = authUserRef.current?.id ?? "local";
+    setCustomAvatarState(url);
+    writeUserPrefs(scope, {
+      weightUnit,
+      hydrationGoalMl,
+      theme,
+      customAvatarUrl: url,
+    });
+  };
+
+  const effectiveAvatarUrl = customAvatarUrl || authUser?.avatarUrl || null;
+
   const addMeal = (input: AddMealInput) => {
+    const id = generateUuid();
     const entry: MealEntry = {
-      id: `meal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id,
       name: input.name.trim(),
       category: input.category,
       time: formatCurrentTime(),
@@ -195,11 +931,47 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
           ? input.ingredients
           : undefined,
     };
+
     setMeals((prev) => [entry, ...prev]);
+
+    const user = authUserRef.current;
+    const supabase = getSupabaseBrowserClient();
+    if (user && supabase) {
+      void supabase
+        .from("meal_logs")
+        .insert({
+          id,
+          user_id: user.id,
+          date: getTodayIsoDate(),
+          meal_type: entry.category,
+          name: entry.name,
+          calories: entry.calories,
+          protein: entry.protein,
+          carbs: entry.carbs,
+          fat: entry.fat,
+          ingredients_json: entry.ingredients ?? null,
+        })
+        .then(({ error }) => {
+          if (error) console.error("Supabase addMeal error:", error.message);
+        });
+    }
   };
 
   const deleteMeal = (id: string) => {
     setMeals((prev) => prev.filter((meal) => meal.id !== id));
+
+    const user = authUserRef.current;
+    const supabase = getSupabaseBrowserClient();
+    if (user && supabase) {
+      void supabase
+        .from("meal_logs")
+        .delete()
+        .eq("id", id)
+        .eq("user_id", user.id)
+        .then(({ error }) => {
+          if (error) console.error("Supabase deleteMeal error:", error.message);
+        });
+    }
   };
 
   const addPreset = (input: AddPresetInput) => {
@@ -222,7 +994,6 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
     };
 
     setPresets((prev) => {
-      // Replace existing custom preset with the same name (case-insensitive) to avoid duplicates
       const filtered = prev.filter(
         (p) => p.name.toLowerCase() !== trimmedName.toLowerCase()
       );
@@ -230,52 +1001,327 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
-  const logWeight = (weightKg: number, date = "2026-12-02") => {
+  const logWeight = (weightKg: number, date?: string) => {
+    const targetDate = date ?? getTodayIsoDate();
     const rounded = Number(weightKg.toFixed(1));
-    setWeights((prev) => {
-      const existingIdx = prev.findIndex((item) => item.date === date);
-      if (existingIdx !== -1) {
-        const updated = [...prev];
-        updated[existingIdx] = {
-          ...updated[existingIdx],
-          weightKg: rounded,
-        };
-        return updated;
-      }
-      return [
-        ...prev,
-        {
-          id: `w-${Date.now()}`,
-          date,
-          label: formatDateLabel(date),
-          weightKg: rounded,
-        },
-      ];
+
+    const nextWeights = upsertWeightEntry(weightsRef.current, {
+      id: `w-${Date.now()}`,
+      date: targetDate,
+      label: formatDateLabel(targetDate),
+      weightKg: rounded,
     });
+    weightsRef.current = nextWeights;
+    setWeights(nextWeights);
+
+    const latestKg = resolveLatestWeightKg(
+      nextWeights,
+      userProfileRef.current.currentWeightKg
+    );
+
+    if (latestKg > 0 && latestKg !== userProfileRef.current.currentWeightKg) {
+      const nextProfile: UserProfile = {
+        ...userProfileRef.current,
+        currentWeightKg: latestKg,
+      };
+      userProfileRef.current = nextProfile;
+      setUserProfile(nextProfile);
+
+      if (aiRecRef.current) {
+        const nextRec: AiGoalRecommendation = {
+          ...aiRecRef.current,
+          extracted_profile: {
+            ...aiRecRef.current.extracted_profile,
+            currentWeightKg: latestKg,
+          },
+        };
+        aiRecRef.current = nextRec;
+        setAiRecommendation(nextRec);
+      }
+    }
+
+    const user = authUserRef.current;
+    const supabase = getSupabaseBrowserClient();
+    if (user && supabase) {
+      void supabase
+        .from("weight_logs")
+        .upsert(
+          {
+            user_id: user.id,
+            date: targetDate,
+            weight_kg: rounded,
+          },
+          { onConflict: "user_id,date" }
+        )
+        .then(({ error }) => {
+          if (error) console.error("Supabase logWeight error:", error.message);
+        });
+
+      if (latestKg > 0) {
+        void supabase
+          .from("profiles")
+          .update({ current_weight_kg: latestKg })
+          .eq("id", user.id)
+          .then(({ error }) => {
+            if (error) {
+              console.error(
+                "Supabase profile current_weight_kg sync error:",
+                error.message
+              );
+            }
+          });
+      }
+    }
   };
 
   const updateGoals = (nextGoals: UserGoals) => {
-    setGoals({
+    const sanitized: UserGoals = {
       dailyCalories: Math.max(1000, Math.round(nextGoals.dailyCalories)),
       dailyProtein: Math.max(40, Math.round(nextGoals.dailyProtein)),
       goalWeightKg: Number(nextGoals.goalWeightKg.toFixed(1)),
+      dailyCarbs:
+        nextGoals.dailyCarbs !== undefined
+          ? Math.max(0, Math.round(nextGoals.dailyCarbs))
+          : goals.dailyCarbs,
+      dailyFat:
+        nextGoals.dailyFat !== undefined
+          ? Math.max(0, Math.round(nextGoals.dailyFat))
+          : goals.dailyFat,
+    };
+
+    setGoals(sanitized);
+
+    const user = authUserRef.current;
+    if (user) {
+      void persistProfileToSupabase(
+        user.id,
+        userProfileRef.current,
+        sanitized,
+        aiRecRef.current
+      );
+    }
+  };
+
+  const updateUserProfile = (patch: Partial<UserProfile>) => {
+    setUserProfile((prev) => ({ ...prev, ...patch }));
+  };
+
+  const savePendingPlan = (rec: AiGoalRecommendation) => {
+    if (typeof window === "undefined") return;
+    try {
+      const serialized = JSON.stringify(rec);
+      window.sessionStorage.setItem(PENDING_PLAN_KEY, serialized);
+      window.localStorage.setItem(PENDING_PLAN_KEY, serialized);
+    } catch {
+      // ignore
+    }
+  };
+
+  const applyAiRecommendation = (rec: AiGoalRecommendation) => {
+    const nextGoals: UserGoals = {
+      dailyCalories: Math.max(1000, Math.round(rec.daily_calories)),
+      dailyProtein: Math.max(40, Math.round(rec.protein_g)),
+      dailyCarbs: Math.max(0, Math.round(rec.carbs_g)),
+      dailyFat: Math.max(0, Math.round(rec.fat_g)),
+      goalWeightKg: Number(rec.extracted_profile.targetWeightKg.toFixed(1)),
+    };
+    const nextProfile: UserProfile = {
+      ...rec.extracted_profile,
+      onboardingCompleted: true,
+    };
+
+    setGoals(nextGoals);
+    setUserProfile(nextProfile);
+    setAiRecommendation(rec);
+    setIsRedoingOnboarding(false);
+    markKnownUser();
+    setIsKnownUser(true);
+    clearPendingPlan();
+
+    if (nextProfile.currentWeightKg > 0) {
+      logWeight(nextProfile.currentWeightKg);
+    }
+
+    const user = authUserRef.current;
+    if (user) {
+      void persistProfileToSupabase(user.id, nextProfile, nextGoals, rec);
+    }
+  };
+
+  const signInWithGoogle = async (): Promise<{ error?: string }> => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) {
+      return {
+        error:
+          "Supabase is not configured yet. Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to .env.local and restart.",
+      };
+    }
+
+    const redirectTo = `${window.location.origin}/auth/callback`;
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo },
     });
+
+    if (error) {
+      return { error: error.message };
+    }
+    return {};
+  };
+
+  const signInWithEmail = async (
+    email: string,
+    password: string
+  ): Promise<{ error?: string }> => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) {
+      return {
+        error:
+          "Supabase is not configured yet. Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to .env.local and restart.",
+      };
+    }
+
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
+
+    if (error) {
+      return { error: error.message };
+    }
+
+    if (data.user) {
+      await syncAuthenticatedUser(data.user);
+    }
+    return {};
+  };
+
+  const signUpWithEmail = async (
+    email: string,
+    password: string
+  ): Promise<{ error?: string; needsConfirmation?: boolean }> => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) {
+      return {
+        error:
+          "Supabase is not configured yet. Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to .env.local and restart.",
+      };
+    }
+
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      options: {
+        emailRedirectTo: `${window.location.origin}/auth/callback`,
+      },
+    });
+
+    if (error) {
+      return { error: error.message };
+    }
+
+    if (data.session?.user) {
+      await syncAuthenticatedUser(data.session.user);
+      return {};
+    }
+
+    return { needsConfirmation: true };
+  };
+
+  const signOut = async () => {
+    clearPendingPlan();
+    markKnownUser();
+    setIsKnownUser(true);
+    setIsRedoingOnboarding(false);
+    const supabase = getSupabaseBrowserClient();
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
+    setAuthUser(null);
+    setMeals([]);
+    setWeights([]);
+    setPresets([]);
+    setGoals(EMPTY_GOALS);
+    setAiRecommendation(null);
+    setUserProfile(EMPTY_USER_PROFILE);
+    setHydrationMl(0);
+  };
+
+  const resetOnboarding = () => {
+    setIsRedoingOnboarding(true);
+  };
+
+  const cancelRedoOnboarding = () => {
+    setIsRedoingOnboarding(false);
+  };
+
+  const resetFirstLaunch = () => {
+    clearPendingPlan();
+    clearKnownUser();
+    setIsKnownUser(false);
+    setIsRedoingOnboarding(false);
+    const supabase = getSupabaseBrowserClient();
+    if (supabase) {
+      void supabase.auth.signOut();
+    }
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    setAuthUser(null);
+    setMeals([]);
+    setPresets([]);
+    setWeights([]);
+    setGoals(EMPTY_GOALS);
+    setUserProfile(EMPTY_USER_PROFILE);
+    setAiRecommendation(null);
+    setHydrationMl(0);
   };
 
   return (
     <TrackerContext.Provider
       value={{
+        isLoaded,
+        supabaseReady,
+        isKnownUser,
+        isRedoingOnboarding,
+        authUser,
         meals,
         presets,
         weights,
         weightSeries,
         goals,
+        userProfile,
+        aiRecommendation,
         totals,
+        hydrationMl,
+        hydrationGoalMl,
+        weightUnit,
+        theme,
+        customAvatarUrl,
+        effectiveAvatarUrl,
+        addHydration,
+        updateHydrationGoal,
+        setWeightUnit,
+        setTheme,
+        setCustomAvatar,
         addMeal,
         deleteMeal,
         addPreset,
         logWeight,
         updateGoals,
+        updateUserProfile,
+        setAiRecommendation,
+        savePendingPlan,
+        applyAiRecommendation,
+        signInWithGoogle,
+        signInWithEmail,
+        signUpWithEmail,
+        signOut,
+        resetOnboarding,
+        cancelRedoOnboarding,
+        resetFirstLaunch,
       }}
     >
       {children}

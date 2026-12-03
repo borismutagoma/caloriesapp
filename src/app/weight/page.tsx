@@ -7,48 +7,87 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useTracker } from "@/context/tracker-context";
+import {
+  clampMetricValue,
+  kgToLbs,
+  lbsToKg,
+} from "@/lib/nutrition-utils";
 
 type RangeOption = 14 | 21;
 
 export default function WeightPage() {
-  const { weightSeries, goals, logWeight } = useTracker();
+  const {
+    weightSeries,
+    goals,
+    userProfile,
+    weightUnit,
+    setWeightUnit,
+    logWeight,
+  } = useTracker();
   const [range, setRange] = useState<RangeOption>(14);
 
   const latest = weightSeries[weightSeries.length - 1];
   const previous = weightSeries[weightSeries.length - 2];
   const weekAgo = weightSeries[Math.max(0, weightSeries.length - 8)];
 
-  const [weightInput, setWeightInput] = useState<string>(
-    latest ? latest.weightKg.toFixed(1) : "79.2"
-  );
+  const [weightInput, setWeightInput] = useState<string>("");
   const [savedFeedback, setSavedFeedback] = useState(false);
+  const [todayShort, setTodayShort] = useState("today's");
 
   useEffect(() => {
-    if (latest) {
-      setWeightInput(latest.weightKg.toFixed(1));
-    }
-  }, [latest]);
+    setTodayShort(
+      new Date().toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+      })
+    );
+  }, []);
+
+  const toUnit = (kg: number) =>
+    weightUnit === "lbs" ? kgToLbs(kg) : Number(kg.toFixed(1));
 
   const visibleData = weightSeries.slice(-range);
   const dailyDelta =
-    latest && previous ? latest.weightKg - previous.weightKg : 0;
+    latest && previous
+      ? toUnit(latest.weightKg) - toUnit(previous.weightKg)
+      : null;
   const weeklyTrendDelta =
-    latest && weekAgo ? latest.movingAvg7d - weekAgo.movingAvg7d : 0;
-  const toGoal = latest ? latest.weightKg - goals.goalWeightKg : 0;
+    latest && weekAgo && weightSeries.length > 1
+      ? toUnit(latest.movingAvg7d) - toUnit(weekAgo.movingAvg7d)
+      : null;
+  const toGoal =
+    latest && goals.goalWeightKg > 0
+      ? toUnit(latest.weightKg) - toUnit(goals.goalWeightKg)
+      : null;
 
-  const adjustInput = (delta: number) => {
-    const current = parseFloat(weightInput);
-    const base = Number.isNaN(current) ? (latest?.weightKg ?? 79.2) : current;
-    const next = Math.max(30, Math.min(250, Number((base + delta).toFixed(1))));
-    setWeightInput(next.toFixed(1));
+  const minVal = weightUnit === "lbs" ? 66 : 30;
+  const maxVal = weightUnit === "lbs" ? 550 : 250;
+  const stepVal = weightUnit === "lbs" ? 0.2 : 0.1;
+
+  const adjustInput = (direction: -1 | 1) => {
+    const seedKg =
+      latest?.weightKg ??
+      (userProfile.currentWeightKg > 0 ? userProfile.currentWeightKg : 70);
+    const seed = toUnit(seedKg);
+    setWeightInput(
+      clampMetricValue(
+        weightInput,
+        direction * stepVal,
+        minVal,
+        maxVal,
+        1,
+        seed
+      )
+    );
   };
 
   const handleLogWeight = (e: React.FormEvent) => {
     e.preventDefault();
     const parsed = parseFloat(weightInput);
-    if (Number.isNaN(parsed) || parsed < 30 || parsed > 250) return;
-    logWeight(parsed);
-    setWeightInput(parsed.toFixed(1));
+    if (Number.isNaN(parsed) || parsed < minVal || parsed > maxVal) return;
+    const asKg = weightUnit === "lbs" ? lbsToKg(parsed) : parsed;
+    logWeight(asKg);
+    setWeightInput("");
     setSavedFeedback(true);
     window.setTimeout(() => setSavedFeedback(false), 1600);
   };
@@ -56,231 +95,276 @@ export default function WeightPage() {
   const recentEntries = [...weightSeries].reverse().slice(0, 7);
 
   return (
-    <div className="space-y-4">
-      {/* Header + Range Toggle */}
-      <header className="flex items-end justify-between gap-2">
-        <div>
-          <p className="text-xs font-medium text-[#A1A1AA]">Body Trend</p>
-          <h1 className="text-2xl font-bold tracking-tight text-[#FAFAFA]">
-            Weight
-          </h1>
+    <div className="space-y-5">
+      {/* Curved Charcoal Header with 14D/21D + Kg/Lbs Controls */}
+      <header
+        style={{ backgroundColor: "var(--app-header-bg)" }}
+        className="rounded-b-[32px] px-5 pt-6 pb-6 text-white"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className="text-xs font-medium text-white/60">
+              Body Composition Trend
+            </p>
+            <h1 className="mt-0.5 text-2xl font-bold tracking-tight text-white">
+              Weight
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {/* Kg / Lbs Unit Switcher (from Figma 4:2544) */}
+            <div className="inline-flex rounded-[14px] bg-white/10 p-1">
+              {(["kg", "lbs"] as const).map((u) => (
+                <button
+                  key={u}
+                  type="button"
+                  onClick={() => {
+                    setWeightInput("");
+                    setWeightUnit(u);
+                  }}
+                  aria-pressed={weightUnit === u}
+                  className={`rounded-[10px] px-2.5 py-1 text-[11px] font-bold uppercase transition-colors ${
+                    weightUnit === u
+                      ? "bg-[#F97316] text-white"
+                      : "text-white/65 hover:text-white"
+                  }`}
+                >
+                  {u}
+                </button>
+              ))}
+            </div>
+
+            <div className="inline-flex rounded-[14px] bg-white/10 p-1">
+              {([14, 21] as const).map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  onClick={() => setRange(days)}
+                  className={`rounded-[10px] px-2.5 py-1 text-[11px] font-bold tabular-nums transition-colors ${
+                    range === days
+                      ? "bg-white text-[#111214]"
+                      : "text-white/65 hover:text-white"
+                  }`}
+                >
+                  {days}D
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
-        <div className="inline-flex rounded-xl border border-[#27272A] bg-[#18181B] p-1">
-          {([14, 21] as const).map((days) => (
-            <button
-              key={days}
-              type="button"
-              onClick={() => setRange(days)}
-              className={`rounded-lg px-2.5 py-1 text-xs font-semibold tabular-nums transition-colors ${
-                range === days
-                  ? "bg-[#27272A] text-[#FAFAFA]"
-                  : "text-[#A1A1AA] hover:text-[#FAFAFA]"
-              }`}
-            >
-              {days}D
-            </button>
-          ))}
+        {/* 3 Summary Stat Tiles */}
+        <div className="mt-5 grid grid-cols-3 gap-2.5 tabular-nums">
+          <div className="rounded-[20px] bg-[#F97316] p-3 text-white shadow-[0_8px_20px_rgba(249,115,22,0.35)]">
+            <p className="text-[11px] font-semibold text-white/85">Current</p>
+            <p className="mt-1 text-lg font-bold text-white">
+              {latest ? toUnit(latest.weightKg).toFixed(1) : "—"}
+              {latest && (
+                <span className="ml-0.5 text-[11px] font-normal text-white/85">
+                  {weightUnit}
+                </span>
+              )}
+            </p>
+            <p className="mt-0.5 text-[10px] font-semibold text-white/90">
+              {dailyDelta === null
+                ? "No change"
+                : `${dailyDelta > 0 ? "+" : ""}${dailyDelta.toFixed(1)} ${weightUnit}`}
+            </p>
+          </div>
+
+          <div className="rounded-[20px] bg-white/10 p-3">
+            <p className="text-[11px] font-medium text-white/65">7d Avg</p>
+            <p className="mt-1 text-lg font-bold text-white">
+              {latest ? toUnit(latest.movingAvg7d).toFixed(1) : "—"}
+            </p>
+            <p className="mt-0.5 text-[10px] font-medium text-white/60">
+              {weeklyTrendDelta === null
+                ? "2+ logs"
+                : `${weeklyTrendDelta > 0 ? "+" : ""}${weeklyTrendDelta.toFixed(1)}/wk`}
+            </p>
+          </div>
+
+          <div className="rounded-[20px] bg-white/10 p-3">
+            <p className="text-[11px] font-medium text-white/65">To Goal</p>
+            <p className="mt-1 text-lg font-bold text-[#60A5FA]">
+              {toGoal === null
+                ? "—"
+                : toGoal <= 0
+                  ? "Reached"
+                  : `${toGoal.toFixed(1)}`}
+            </p>
+            <p className="mt-0.5 text-[10px] font-medium text-white/60">
+              {goals.goalWeightKg > 0
+                ? `Goal ${toUnit(goals.goalWeightKg).toFixed(1)}`
+                : "No target"}
+            </p>
+          </div>
         </div>
       </header>
 
-      {/* Summary Metric Tiles */}
-      <div className="grid grid-cols-3 gap-2.5 tabular-nums">
-        <Card className="py-3">
-          <CardContent className="px-3">
-            <p className="text-[11px] font-medium text-[#A1A1AA]">Current</p>
-            <p className="mt-1 text-lg font-bold text-[#FAFAFA]">
-              {latest?.weightKg.toFixed(1)}
-              <span className="ml-0.5 text-xs font-normal text-[#A1A1AA]">
-                kg
-              </span>
-            </p>
-            <p
-              className={`mt-0.5 text-[11px] font-medium ${
-                dailyDelta <= 0 ? "text-[#10B981]" : "text-[#A1A1AA]"
-              }`}
-            >
-              {dailyDelta > 0 ? "+" : ""}
-              {dailyDelta.toFixed(1)} kg
-            </p>
+      <div className="space-y-4 px-5">
+        {/* Smooth Pulse Orange Trend Chart Card */}
+        <Card className="bg-[var(--app-surface-elevated)] py-4 shadow-[0_6px_24px_rgba(17,18,20,0.06)]">
+          <CardContent className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <TrendingDown className="size-4 text-[#F97316]" />
+                <span className="text-sm font-bold text-[var(--app-ink)]">
+                  Weight Trend
+                </span>
+              </div>
+              <div className="flex items-center gap-3 text-[11px] font-medium text-[var(--app-ink-muted)]">
+                <span className="flex items-center gap-1.5">
+                  <span className="size-2 rounded-full bg-[#F97316]" />
+                  Daily
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="h-0.5 w-3 rounded-full bg-[var(--app-ink)]" />
+                  7d Avg
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-3 border-t border-dashed border-[#2563EB]" />
+                  Goal
+                </span>
+              </div>
+            </div>
+
+            <WeightChart
+              data={visibleData}
+              goalWeightKg={goals.goalWeightKg}
+              unit={weightUnit}
+            />
           </CardContent>
         </Card>
 
-        <Card className="py-3">
-          <CardContent className="px-3">
-            <p className="text-[11px] font-medium text-[#A1A1AA]">7d Avg</p>
-            <p className="mt-1 text-lg font-bold text-[#8B5CF6]">
-              {latest?.movingAvg7d.toFixed(1)}
-              <span className="ml-0.5 text-xs font-normal text-[#A1A1AA]">
-                kg
-              </span>
-            </p>
-            <p className="mt-0.5 text-[11px] font-medium text-[#A1A1AA]">
-              {weeklyTrendDelta > 0 ? "+" : ""}
-              {weeklyTrendDelta.toFixed(1)} / 7d
-            </p>
+        {/* Log Today's Weigh-In Card */}
+        <Card className="py-4">
+          <CardContent className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-[var(--app-ink)]">
+                  Today&apos;s Weigh-In
+                </h2>
+                <p className="text-xs text-[var(--app-ink-muted)]">
+                  Auto-syncs {todayShort} entry with Goals &amp; Account
+                </p>
+              </div>
+              {savedFeedback && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#22C55E] px-2.5 py-0.5 text-[11px] font-bold text-white">
+                  <Check className="size-3 stroke-[3]" />
+                  Saved
+                </span>
+              )}
+            </div>
+
+            <form onSubmit={handleLogWeight} className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => adjustInput(-1)}
+                aria-label={`Decrease weight by ${stepVal} ${weightUnit}`}
+                className="flex size-11 shrink-0 items-center justify-center rounded-[16px] bg-[var(--app-surface-elevated)] text-[var(--app-ink)] shadow-xs transition-colors hover:bg-[#F97316] hover:text-white"
+              >
+                <Minus className="size-4" />
+              </button>
+
+              <div className="relative flex-1">
+                <Input
+                  type="number"
+                  step={stepVal}
+                  inputMode="decimal"
+                  placeholder={weightUnit === "lbs" ? "165.0" : "75.0"}
+                  aria-label="Today's weight in kilograms"
+                  value={weightInput}
+                  onChange={(e) => setWeightInput(e.target.value)}
+                  className="h-11 rounded-[16px] border-2 border-transparent bg-[var(--app-surface-elevated)] pr-10 text-center text-base font-bold text-[var(--app-ink)] tabular-nums shadow-xs placeholder:font-normal placeholder:text-[var(--app-ink-muted)] focus-visible:border-[#F97316] focus-visible:ring-4 focus-visible:ring-[#F97316]/15"
+                />
+                <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-xs font-semibold text-[var(--app-ink-muted)]">
+                  {weightUnit}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => adjustInput(1)}
+                aria-label={`Increase weight by ${stepVal} ${weightUnit}`}
+                className="flex size-11 shrink-0 items-center justify-center rounded-[16px] bg-[var(--app-surface-elevated)] text-[var(--app-ink)] shadow-xs transition-colors hover:bg-[#F97316] hover:text-white"
+              >
+                <Plus className="size-4" />
+              </button>
+
+              <Button
+                type="submit"
+                className="h-11 rounded-[16px] bg-[#F97316] px-5 text-sm font-bold text-white hover:bg-[#EA580C]"
+              >
+                Save
+              </Button>
+            </form>
           </CardContent>
         </Card>
 
-        <Card className="py-3">
-          <CardContent className="px-3">
-            <p className="text-[11px] font-medium text-[#A1A1AA]">To Goal</p>
-            <p className="mt-1 text-lg font-bold text-[#10B981]">
-              {toGoal > 0 ? toGoal.toFixed(1) : "0.0"}
-              <span className="ml-0.5 text-xs font-normal text-[#A1A1AA]">
-                kg
-              </span>
-            </p>
-            <p className="mt-0.5 text-[11px] font-medium text-[#A1A1AA]">
-              Goal {goals.goalWeightKg.toFixed(1)}
-            </p>
-          </CardContent>
-        </Card>
+        {/* Recent Weigh-Ins History */}
+        <section className="space-y-2.5">
+          <h2 className="text-base font-bold tracking-tight text-[var(--app-ink)]">
+            Recent Weigh-Ins
+          </h2>
+
+          {recentEntries.length === 0 ? (
+            <Card className="py-6">
+              <CardContent className="text-center text-xs text-[var(--app-ink-muted)]">
+                Your weigh-in history will appear here once you save your first
+                entry above.
+              </CardContent>
+            </Card>
+          ) : (
+            <Card className="py-1">
+              <CardContent className="divide-y divide-[var(--app-border)] px-0 tabular-nums">
+                {recentEntries.map((entry, idx) => {
+                  const prev = recentEntries[idx + 1];
+                  const delta = prev
+                    ? toUnit(entry.weightKg) - toUnit(prev.weightKg)
+                    : null;
+                  return (
+                    <div
+                      key={entry.date}
+                      className="flex items-center justify-between px-4 py-3 text-sm"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span className="font-semibold text-[var(--app-ink)]">
+                          {entry.label}
+                        </span>
+                        {idx === 0 && (
+                          <span className="rounded-full bg-[#F97316]/15 px-2 py-0.5 text-[10px] font-bold text-[#F97316]">
+                            Latest
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <span className="text-xs font-medium text-[var(--app-ink-muted)]">
+                          Avg {toUnit(entry.movingAvg7d).toFixed(1)}
+                        </span>
+                        {delta !== null && (
+                          <span
+                            className={`text-xs font-bold ${
+                              delta <= 0 ? "text-[#22C55E]" : "text-[#F97316]"
+                            }`}
+                          >
+                            {delta > 0 ? "+" : ""}
+                            {delta.toFixed(1)}
+                          </span>
+                        )}
+                        <span className="font-bold text-[var(--app-ink)]">
+                          {toUnit(entry.weightKg).toFixed(1)} {weightUnit}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          )}
+        </section>
       </div>
-
-      {/* Main Recharts Line Chart Card */}
-      <Card className="py-4">
-        <CardContent className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <TrendingDown className="size-4 text-[#10B981]" />
-              <span className="text-sm font-semibold text-[#FAFAFA]">
-                Weight Trend
-              </span>
-            </div>
-            <div className="flex items-center gap-3 text-[11px] text-[#A1A1AA]">
-              <span className="flex items-center gap-1.5">
-                <span className="size-2 rounded-full bg-[#FAFAFA]" />
-                Daily
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="h-0.5 w-3 rounded-full bg-[#8B5CF6]" />
-                7d Avg
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-3 border-t border-dashed border-[#10B981]" />
-                Goal
-              </span>
-            </div>
-          </div>
-
-          <WeightChart data={visibleData} goalWeightKg={goals.goalWeightKg} />
-        </CardContent>
-      </Card>
-
-      {/* Log Today's Weigh-In Card */}
-      <Card className="py-4">
-        <CardContent className="space-y-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-semibold text-[#FAFAFA]">
-                Today&apos;s Weigh-In
-              </h2>
-              <p className="text-xs text-[#A1A1AA]">
-                Updates Dec 2 entry &amp; 7-day average live
-              </p>
-            </div>
-            {savedFeedback && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#10B981]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#10B981]">
-                <Check className="size-3 stroke-[3]" />
-                Saved
-              </span>
-            )}
-          </div>
-
-          <form onSubmit={handleLogWeight} className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => adjustInput(-0.1)}
-              aria-label="Decrease weight by 0.1 kg"
-              className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-[#27272A] bg-[#09090B] text-[#FAFAFA] transition-colors hover:bg-[#27272A]"
-            >
-              <Minus className="size-4" />
-            </button>
-
-            <div className="relative flex-1">
-              <Input
-                type="number"
-                step="0.1"
-                inputMode="decimal"
-                aria-label="Today's weight in kilograms"
-                value={weightInput}
-                onChange={(e) => setWeightInput(e.target.value)}
-                className="h-10 rounded-xl border-[#27272A] bg-[#09090B] pr-9 text-center text-base font-bold text-[#FAFAFA] tabular-nums focus-visible:border-[#10B981]"
-              />
-              <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-xs font-medium text-[#A1A1AA]">
-                kg
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => adjustInput(0.1)}
-              aria-label="Increase weight by 0.1 kg"
-              className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-[#27272A] bg-[#09090B] text-[#FAFAFA] transition-colors hover:bg-[#27272A]"
-            >
-              <Plus className="size-4" />
-            </button>
-
-            <Button
-              type="submit"
-              className="h-10 rounded-xl bg-[#10B981] px-4 text-sm font-semibold text-[#09090B] hover:bg-[#10B981]/90"
-            >
-              Save
-            </Button>
-          </form>
-        </CardContent>
-      </Card>
-
-      {/* Recent Weigh-Ins History */}
-      <section className="space-y-2.5 pt-1">
-        <h2 className="text-base font-semibold tracking-tight text-[#FAFAFA]">
-          Recent Weigh-Ins
-        </h2>
-
-        <Card className="py-1">
-          <CardContent className="divide-y divide-[#27272A] px-0">
-            {recentEntries.map((entry, idx) => {
-              const prevEntry = recentEntries[idx + 1];
-              const diff = prevEntry
-                ? entry.weightKg - prevEntry.weightKg
-                : 0;
-              return (
-                <div
-                  key={entry.id}
-                  className="flex items-center justify-between px-4 py-2.5 text-sm tabular-nums"
-                >
-                  <div>
-                    <p className="font-medium text-[#FAFAFA]">{entry.label}</p>
-                    <p className="text-[11px] text-[#8B5CF6]">
-                      7d avg {entry.movingAvg7d.toFixed(1)} kg
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="font-semibold text-[#FAFAFA]">
-                      {entry.weightKg.toFixed(1)} kg
-                    </p>
-                    {prevEntry && (
-                      <p
-                        className={`text-[11px] font-medium ${
-                          diff < 0
-                            ? "text-[#10B981]"
-                            : diff > 0
-                              ? "text-[#A1A1AA]"
-                              : "text-[#A1A1AA]/70"
-                        }`}
-                      >
-                        {diff > 0 ? "+" : ""}
-                        {diff.toFixed(1)} kg
-                      </p>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </CardContent>
-        </Card>
-      </section>
     </div>
   );
 }

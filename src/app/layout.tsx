@@ -1,12 +1,13 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
-import { BottomNav } from "@/components/bottom-nav";
+import { Geist_Mono, Work_Sans } from "next/font/google";
+import { AppShell } from "@/components/app-shell";
 import { TrackerProvider } from "@/context/tracker-context";
 import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const workSans = Work_Sans({
+  variable: "--font-work-sans",
   subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
 });
 
 const geistMono = Geist_Mono({
@@ -15,9 +16,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "CaloriePulse — Daily Nutrition & Weight",
+  title: "CaloriePulse — AI Nutrition & Weight Tracker",
   description:
-    "Mobile-first calorie, protein, and weight tracker with 7-day moving average analytics.",
+    "Mobile-first calorie, protein, hydration, and weight tracker with AI meal building and trend analytics.",
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
@@ -26,7 +27,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#09090B",
+  themeColor: "#111214",
   width: "device-width",
   initialScale: 1,
   maximumScale: 1,
@@ -37,13 +38,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} dark h-full antialiased`}
+      className={`${workSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full bg-[#09090B] text-[#FAFAFA]">
+      <body className={`${workSans.className} min-h-full bg-[var(--app-outer-bg)] text-[var(--app-ink)]`}>
         <TrackerProvider>
-          <div className="relative mx-auto min-h-screen max-w-md border-x border-[#27272A] bg-[#09090B] text-[#FAFAFA]">
-            <main className="px-4 pt-5 pb-24">{children}</main>
-            <BottomNav />
+          <div className="sandow-shell relative mx-auto min-h-screen max-w-md border-x border-[var(--app-border)] shadow-[0_12px_48px_rgba(17,18,20,0.12)]">
+            <AppShell>{children}</AppShell>
           </div>
         </TrackerProvider>
       </body>

@@ -1,5 +1,11 @@
 export type MealCategory = "Breakfast" | "Lunch" | "Dinner" | "Snack";
 
+export type PrimaryGoal = "cut" | "maintain" | "bulk";
+
+export type WeightUnit = "kg" | "lbs";
+
+export type AppTheme = "light" | "dark" | "midnight";
+
 export interface MealIngredient {
   id: string;
   name: string;
@@ -53,4 +59,38 @@ export interface UserGoals {
   dailyCalories: number;
   dailyProtein: number;
   goalWeightKg: number;
+  dailyCarbs?: number;
+  dailyFat?: number;
+}
+
+export interface UserProfile {
+  age: number;
+  heightCm: number;
+  currentWeightKg: number;
+  targetWeightKg: number;
+  activityLevel: string;
+  primaryGoal: PrimaryGoal;
+  mealFrequency: string;
+  sleepHours: string;
+  dietaryNotes: string;
+  onboardingCompleted: boolean;
+}
+
+export interface AiGoalRecommendation {
+  extracted_profile: Omit<UserProfile, "onboardingCompleted">;
+  daily_calories: number;
+  protein_g: number;
+  carbs_g: number;
+  fat_g: number;
+  estimated_weekly_change_kg: number;
+  meal_split_advice: string;
+  ai_rationale: string;
+}
+
+export interface AuthUserInfo {
+  id: string;
+  email: string;
+  fullName: string | null;
+  avatarUrl: string | null;
+  provider: string | null;
 }

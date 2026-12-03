@@ -1,391 +1,455 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Check, Minus, Plus, RotateCcw, Target } from "lucide-react";
+import { useState } from "react";
+import {
+  Activity,
+  Check,
+  Flame,
+  Minus,
+  Moon,
+  Plus,
+  Sparkles,
+  TrendingDown,
+  TrendingUp,
+  Utensils,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Slider } from "@/components/ui/slider";
 import { useTracker } from "@/context/tracker-context";
+import {
+  computeDailyNutritionScore,
+  kgToLbs,
+  resolveLatestWeightKg,
+} from "@/lib/nutrition-utils";
+import type { PrimaryGoal } from "@/lib/types";
 
-const GOAL_PRESETS = [
-  {
-    id: "cut",
-    label: "Cut",
-    subtitle: "Moderate deficit",
-    calories: 2150,
-    protein: 165,
-  },
-  {
-    id: "maintain",
-    label: "Maintain",
-    subtitle: "Body recomp",
-    calories: 2550,
-    protein: 160,
-  },
-  {
-    id: "bulk",
-    label: "Lean Bulk",
-    subtitle: "Slow surplus",
-    calories: 2850,
-    protein: 180,
-  },
-] as const;
+const GOAL_MODE_LABELS: Record<PrimaryGoal, string> = {
+  cut: "Lose Fat / Lean Out",
+  maintain: "Body Recomposition",
+  bulk: "Build Muscle / Bulk",
+};
 
 export default function GoalsPage() {
-  const { goals, updateGoals, weightSeries } = useTracker();
-  const latestWeight = weightSeries[weightSeries.length - 1]?.weightKg ?? 79.2;
+  const {
+    authUser,
+    effectiveAvatarUrl,
+    goals,
+    totals,
+    meals,
+    hydrationMl,
+    hydrationGoalMl,
+    userProfile,
+    aiRecommendation,
+    weightUnit,
+    updateGoals,
+    resetOnboarding,
+    weights,
+  } = useTracker();
 
-  const [calories, setCalories] = useState(goals.dailyCalories);
-  const [protein, setProtein] = useState(goals.dailyProtein);
-  const [goalWeight, setGoalWeight] = useState(goals.goalWeightKg);
-  const [saved, setSaved] = useState(false);
+  const [justTweaked, setJustTweaked] = useState(false);
 
-  useEffect(() => {
-    setCalories(goals.dailyCalories);
-    setProtein(goals.dailyProtein);
-    setGoalWeight(goals.goalWeightKg);
-  }, [goals.dailyCalories, goals.dailyProtein, goals.goalWeightKg]);
+  const latestWeightKg = resolveLatestWeightKg(
+    weights,
+    userProfile.currentWeightKg
+  );
 
-  const hasChanges =
-    calories !== goals.dailyCalories ||
-    protein !== goals.dailyProtein ||
-    Number(goalWeight.toFixed(1)) !== Number(goals.goalWeightKg.toFixed(1));
+  const toUnit = (kg: number) =>
+    weightUnit === "lbs" ? kgToLbs(kg) : Number(kg.toFixed(1));
 
-  const proteinKcal = protein * 4;
+  const hasWeights = latestWeightKg > 0 && goals.goalWeightKg > 0;
+  const weightDeltaDisplay = hasWeights
+    ? toUnit(goals.goalWeightKg) - toUnit(latestWeightKg)
+    : null;
+
+  const proteinKcal = goals.dailyProtein * 4;
   const proteinSharePct =
-    calories > 0 ? Math.round((proteinKcal / calories) * 100) : 0;
-  const remainingKcalForCarbsFat = Math.max(0, calories - proteinKcal);
-  const proteinPerKg = latestWeight > 0 ? protein / latestWeight : 0;
+    goals.dailyCalories > 0
+      ? Math.round((proteinKcal / goals.dailyCalories) * 100)
+      : 0;
+  const proteinPerKg =
+    latestWeightKg > 0 ? goals.dailyProtein / latestWeightKg : 0;
 
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault();
-    updateGoals({
-      dailyCalories: calories,
-      dailyProtein: protein,
-      goalWeightKg: goalWeight,
-    });
-    setSaved(true);
-    window.setTimeout(() => setSaved(false), 1800);
+  const activeCarbs = goals.dailyCarbs ?? 0;
+  const activeFat = goals.dailyFat ?? 0;
+
+  const dailyScore = computeDailyNutritionScore({
+    calories: totals.calories,
+    calorieTarget: goals.dailyCalories,
+    protein: totals.protein,
+    proteinTarget: goals.dailyProtein,
+    hydrationMl,
+    hydrationGoalMl,
+    mealsLogged: meals.length,
+  });
+
+  const displayName =
+    authUser?.fullName || authUser?.email?.split("@")[0] || "Athlete";
+  const initial = displayName.charAt(0).toUpperCase();
+
+  const flashSaved = () => {
+    setJustTweaked(true);
+    window.setTimeout(() => setJustTweaked(false), 1200);
   };
 
-  const handleReset = () => {
-    setCalories(goals.dailyCalories);
-    setProtein(goals.dailyProtein);
-    setGoalWeight(goals.goalWeightKg);
+  const tweakCalories = (delta: number) => {
+    const base = goals.dailyCalories > 0 ? goals.dailyCalories : 2000;
+    const next = Math.min(4500, Math.max(1200, base + delta));
+    updateGoals({ ...goals, dailyCalories: next });
+    flashSaved();
   };
+
+  const tweakProtein = (delta: number) => {
+    const base = goals.dailyProtein > 0 ? goals.dailyProtein : 150;
+    const next = Math.min(320, Math.max(50, base + delta));
+    updateGoals({ ...goals, dailyProtein: next });
+    flashSaved();
+  };
+
+  const weekly = aiRecommendation?.estimated_weekly_change_kg;
+  const weeklyLabel =
+    weekly === undefined
+      ? null
+      : weekly === 0
+        ? `0.0 ${weightUnit} / wk`
+        : `${weekly > 0 ? "+" : ""}${(weightUnit === "lbs" ? weekly * 2.2046 : weekly).toFixed(2)} ${weightUnit} / wk`;
 
   return (
-    <div className="space-y-4">
-      {/* Header */}
-      <header className="flex items-end justify-between">
-        <div>
-          <p className="text-xs font-medium text-[#A1A1AA]">Daily Targets</p>
-          <h1 className="text-2xl font-bold tracking-tight text-[#FAFAFA]">
-            Goals
-          </h1>
+    <div className="space-y-5">
+      {/* Pulse Orange Profile Banner matching Figma 12:541 ("Makise Kurisu") */}
+      <div className="relative">
+        <div className="h-28 rounded-b-[32px] bg-[#F97316] px-5 pt-5 text-white">
+          <div className="flex items-center justify-between">
+            <h1 className="text-lg font-bold tracking-tight text-white">
+              Goals &amp; Profile
+            </h1>
+            {justTweaked ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-white px-3 py-1 text-xs font-bold text-[#111214]">
+                <Check className="size-3.5 stroke-[3] text-[#22C55E]" />
+                Updated
+              </span>
+            ) : userProfile.onboardingCompleted ? (
+              <span className="rounded-full bg-[#111214]/25 px-3 py-1 text-[11px] font-bold text-white backdrop-blur-sm">
+                {GOAL_MODE_LABELS[userProfile.primaryGoal]}
+              </span>
+            ) : null}
+          </div>
         </div>
-        {saved ? (
-          <span className="inline-flex items-center gap-1 rounded-full bg-[#10B981]/15 px-3 py-1 text-xs font-semibold text-[#10B981]">
-            <Check className="size-3.5 stroke-[3]" />
-            Targets saved
-          </span>
-        ) : hasChanges ? (
-          <span className="rounded-full border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 px-3 py-1 text-xs font-semibold text-[#8B5CF6]">
-            Unsaved changes
-          </span>
-        ) : null}
-      </header>
 
-      {/* Quick Strategy Presets */}
-      <div className="grid grid-cols-3 gap-2">
-        {GOAL_PRESETS.map((preset) => {
-          const isSelected =
-            calories === preset.calories && protein === preset.protein;
-          return (
-            <button
-              key={preset.id}
-              type="button"
-              onClick={() => {
-                setCalories(preset.calories);
-                setProtein(preset.protein);
-                setSaved(false);
-              }}
-              className={`rounded-2xl border p-2.5 text-left transition-colors ${
-                isSelected
-                  ? "border-[#10B981] bg-[#10B981]/10"
-                  : "border-[#27272A] bg-[#18181B] hover:border-[#3F3F46]"
-              }`}
-            >
-              <p
-                className={`text-xs font-semibold ${
-                  isSelected ? "text-[#10B981]" : "text-[#FAFAFA]"
-                }`}
-              >
-                {preset.label}
-              </p>
-              <p className="mt-0.5 text-[10px] text-[#A1A1AA]">
-                {preset.subtitle}
-              </p>
-              <p className="mt-1.5 text-[11px] font-semibold text-[#FAFAFA] tabular-nums">
-                {preset.calories} kcal
-              </p>
-            </button>
-          );
-        })}
+        {/* Overlapping Rounded-Square Avatar */}
+        <div className="-mt-10 flex flex-col items-center px-5 text-center">
+          <div className="flex size-20 items-center justify-center overflow-hidden rounded-[24px] border-4 border-[var(--app-bg)] bg-[#111214] text-2xl font-bold text-white shadow-lg">
+            {effectiveAvatarUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={effectiveAvatarUrl}
+                alt={displayName}
+                referrerPolicy="no-referrer"
+                className="size-full object-cover"
+              />
+            ) : (
+              initial
+            )}
+          </div>
+          <h2 className="mt-2.5 text-xl font-bold tracking-tight text-[var(--app-ink)]">
+            {displayName}
+          </h2>
+          <p className="mt-0.5 text-xs font-semibold text-[var(--app-ink-muted)] tabular-nums">
+            {weightDeltaDisplay !== null
+              ? weightDeltaDisplay === 0
+                ? "At target weight"
+                : `${weightDeltaDisplay > 0 ? "+" : ""}${weightDeltaDisplay.toFixed(1)} ${weightUnit} goal`
+              : "Complete onboarding to set weight target"}
+          </p>
+        </div>
       </div>
 
-      <form onSubmit={handleSave} className="space-y-4">
-        {/* Daily Calorie Target Editor */}
-        <Card className="py-4">
-          <CardContent className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="size-2.5 rounded-full bg-[#10B981]" />
-                <Label
-                  htmlFor="goal-calories"
-                  className="text-sm font-semibold text-[#FAFAFA]"
-                >
-                  Daily Calorie Target
-                </Label>
-              </div>
-              <span className="text-xl font-bold text-[#10B981] tabular-nums">
-                {calories.toLocaleString()}{" "}
-                <span className="text-xs font-medium text-[#A1A1AA]">kcal</span>
-              </span>
-            </div>
+      <div className="space-y-4 px-5">
+        {/* 3 Signature Bottom Stat Tiles from Figma 12:541 (Age · Weight · Daily Intake) */}
+        <div className="grid grid-cols-3 gap-2.5 tabular-nums">
+          <div className="rounded-[22px] border border-[var(--app-border)] bg-[var(--app-surface)] p-3.5">
+            <span className="flex size-7 items-center justify-center rounded-xl bg-[var(--app-surface-elevated)] text-[#F97316] shadow-xs">
+              <Activity className="size-3.5" />
+            </span>
+            <p className="mt-2.5 text-lg font-bold text-[var(--app-ink)]">
+              {userProfile.age > 0 ? userProfile.age : "—"}
+              {userProfile.age > 0 && (
+                <span className="ml-0.5 text-xs font-semibold text-[var(--app-ink-muted)]">
+                  yr
+                </span>
+              )}
+            </p>
+            <p className="text-[11px] font-medium text-[var(--app-ink-muted)]">
+              Current Age
+            </p>
+          </div>
 
-            <Slider
-              value={[calories]}
-              min={1200}
-              max={3800}
-              step={25}
-              onValueChange={(val) => {
-                const next = Array.isArray(val) ? val[0] : val;
-                setCalories(next);
-                setSaved(false);
-              }}
-              className="[&_[data-slot=slider-range]]:bg-[#10B981] [&_[data-slot=slider-thumb]]:size-4 [&_[data-slot=slider-thumb]]:border-[#10B981] [&_[data-slot=slider-track]]:h-2 [&_[data-slot=slider-track]]:bg-[#27272A]"
-            />
+          <div className="rounded-[22px] border border-[var(--app-border)] bg-[var(--app-surface)] p-3.5">
+            <span className="flex size-7 items-center justify-center rounded-xl bg-[var(--app-surface-elevated)] text-[#2563EB] shadow-xs">
+              <TrendingDown className="size-3.5" />
+            </span>
+            <p className="mt-2.5 text-lg font-bold text-[var(--app-ink)]">
+              {latestWeightKg > 0 ? toUnit(latestWeightKg).toFixed(1) : "—"}
+              {latestWeightKg > 0 && (
+                <span className="ml-0.5 text-xs font-semibold text-[var(--app-ink-muted)]">
+                  {weightUnit}
+                </span>
+              )}
+            </p>
+            <p className="text-[11px] font-medium text-[var(--app-ink-muted)]">
+              Current Weight
+            </p>
+          </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setCalories((c) => Math.max(1200, c - 50))}
-                aria-label="Decrease daily calorie target by 50"
-                className="flex h-9 items-center gap-1 rounded-xl border border-[#27272A] bg-[#09090B] px-3 text-xs font-semibold text-[#FAFAFA] tabular-nums hover:bg-[#27272A]"
-              >
-                <Minus className="size-3.5" />
-                50
-              </button>
-              <Input
-                id="goal-calories"
-                type="number"
-                inputMode="numeric"
-                min={1000}
-                max={5000}
-                step={25}
-                value={calories}
-                onChange={(e) => {
-                  const next = Number(e.target.value);
-                  if (!Number.isNaN(next)) setCalories(next);
-                }}
-                className="h-9 flex-1 rounded-xl border-[#27272A] bg-[#09090B] text-center text-sm font-semibold text-[#FAFAFA] tabular-nums focus-visible:border-[#10B981]"
-              />
-              <button
-                type="button"
-                onClick={() => setCalories((c) => Math.min(3800, c + 50))}
-                aria-label="Increase daily calorie target by 50"
-                className="flex h-9 items-center gap-1 rounded-xl border border-[#27272A] bg-[#09090B] px-3 text-xs font-semibold text-[#FAFAFA] tabular-nums hover:bg-[#27272A]"
-              >
-                <Plus className="size-3.5" />
-                50
-              </button>
-            </div>
-          </CardContent>
-        </Card>
+          <div className="rounded-[22px] border border-[var(--app-border)] bg-[var(--app-surface)] p-3.5">
+            <span className="flex size-7 items-center justify-center rounded-xl bg-[var(--app-surface-elevated)] text-[#EF4444] shadow-xs">
+              <Flame className="size-3.5" />
+            </span>
+            <p className="mt-2.5 text-lg font-bold text-[var(--app-ink)]">
+              {goals.dailyCalories > 0
+                ? goals.dailyCalories.toLocaleString()
+                : "—"}
+            </p>
+            <p className="text-[11px] font-medium text-[var(--app-ink-muted)]">
+              Daily Target
+            </p>
+          </div>
+        </div>
 
-        {/* Daily Protein Target Editor */}
-        <Card className="py-4">
-          <CardContent className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="size-2.5 rounded-full bg-[#8B5CF6]" />
-                <Label
-                  htmlFor="goal-protein"
-                  className="text-sm font-semibold text-[#FAFAFA]"
-                >
-                  Daily Protein Target
-                </Label>
-              </div>
-              <span className="text-xl font-bold text-[#8B5CF6] tabular-nums">
-                {protein}{" "}
-                <span className="text-xs font-medium text-[#A1A1AA]">g</span>
-              </span>
-            </div>
-
-            <Slider
-              value={[protein]}
-              min={60}
-              max={260}
-              step={5}
-              onValueChange={(val) => {
-                const next = Array.isArray(val) ? val[0] : val;
-                setProtein(next);
-                setSaved(false);
-              }}
-              className="[&_[data-slot=slider-range]]:bg-[#8B5CF6] [&_[data-slot=slider-thumb]]:size-4 [&_[data-slot=slider-thumb]]:border-[#8B5CF6] [&_[data-slot=slider-track]]:h-2 [&_[data-slot=slider-track]]:bg-[#27272A]"
-            />
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setProtein((p) => Math.max(60, p - 5))}
-                aria-label="Decrease daily protein target by 5 grams"
-                className="flex h-9 items-center gap-1 rounded-xl border border-[#27272A] bg-[#09090B] px-3 text-xs font-semibold text-[#FAFAFA] tabular-nums hover:bg-[#27272A]"
-              >
-                <Minus className="size-3.5" />
-                5g
-              </button>
-              <Input
-                id="goal-protein"
-                type="number"
-                inputMode="numeric"
-                min={40}
-                max={350}
-                step={5}
-                value={protein}
-                onChange={(e) => {
-                  const next = Number(e.target.value);
-                  if (!Number.isNaN(next)) setProtein(next);
-                }}
-                className="h-9 flex-1 rounded-xl border-[#27272A] bg-[#09090B] text-center text-sm font-semibold text-[#FAFAFA] tabular-nums focus-visible:border-[#8B5CF6]"
-              />
-              <button
-                type="button"
-                onClick={() => setProtein((p) => Math.min(260, p + 5))}
-                aria-label="Increase daily protein target by 5 grams"
-                className="flex h-9 items-center gap-1 rounded-xl border border-[#27272A] bg-[#09090B] px-3 text-xs font-semibold text-[#FAFAFA] tabular-nums hover:bg-[#27272A]"
-              >
-                <Plus className="size-3.5" />
-                5g
-              </button>
-            </div>
-
-            {/* Calculated breakdown */}
-            <div className="flex items-center justify-between rounded-xl border border-[#27272A] bg-[#09090B]/70 px-3 py-2 text-xs text-[#A1A1AA] tabular-nums">
-              <span>
-                <strong className="text-[#8B5CF6]">{proteinSharePct}%</strong>{" "}
-                of kcal ({proteinKcal} kcal)
-              </span>
-              <span>
-                <strong className="text-[#FAFAFA]">
-                  {proteinPerKg.toFixed(1)} g/kg
-                </strong>{" "}
-                body weight
-              </span>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Goal Weight Editor */}
+        {/* CaloriePulse Score + Target Weight Strip */}
         <Card className="py-4">
           <CardContent className="space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Target className="size-4 text-[#10B981]" />
-                <Label
-                  htmlFor="goal-weight"
-                  className="text-sm font-semibold text-[#FAFAFA]"
-                >
-                  Goal Weight
-                </Label>
-              </div>
-              <span className="text-xs text-[#A1A1AA] tabular-nums">
-                Shown on Weight chart
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  setGoalWeight((w) =>
-                    Math.max(40, Number((w - 0.5).toFixed(1)))
-                  )
-                }
-                aria-label="Decrease goal weight by 0.5 kg"
-                className="flex h-10 items-center gap-1 rounded-xl border border-[#27272A] bg-[#09090B] px-3 text-xs font-semibold text-[#FAFAFA] tabular-nums hover:bg-[#27272A]"
-              >
-                <Minus className="size-3.5" />
-                0.5
-              </button>
-
-              <div className="relative flex-1">
-                <Input
-                  id="goal-weight"
-                  type="number"
-                  step="0.1"
-                  inputMode="decimal"
-                  value={goalWeight}
-                  onChange={(e) => {
-                    const next = parseFloat(e.target.value);
-                    if (!Number.isNaN(next)) setGoalWeight(next);
-                  }}
-                  className="h-10 rounded-xl border-[#27272A] bg-[#09090B] pr-9 text-center text-base font-bold text-[#FAFAFA] tabular-nums focus-visible:border-[#10B981]"
-                />
-                <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-xs text-[#A1A1AA]">
-                  kg
+                <span className="flex size-7 items-center justify-center rounded-full bg-[#F97316] text-white">
+                  <Flame className="size-3.5" />
+                </span>
+                <span className="text-sm font-bold text-[var(--app-ink)]">
+                  CaloriePulse Score
                 </span>
               </div>
-
-              <button
-                type="button"
-                onClick={() =>
-                  setGoalWeight((w) =>
-                    Math.min(200, Number((w + 0.5).toFixed(1)))
-                  )
-                }
-                aria-label="Increase goal weight by 0.5 kg"
-                className="flex h-10 items-center gap-1 rounded-xl border border-[#27272A] bg-[#09090B] px-3 text-xs font-semibold text-[#FAFAFA] tabular-nums hover:bg-[#27272A]"
-              >
-                <Plus className="size-3.5" />
-                0.5
-              </button>
+              <span className="rounded-full bg-[var(--app-surface-elevated)] px-3 py-1 text-xs font-bold text-[var(--app-ink)] tabular-nums shadow-xs">
+                {dailyScore} / 100 Today
+              </span>
             </div>
 
-            <p className="text-xs text-[#A1A1AA] tabular-nums">
-              Remaining carbs &amp; fat budget:{" "}
-              <span className="font-semibold text-[#FAFAFA]">
-                {remainingKcalForCarbsFat.toLocaleString()} kcal
-              </span>
-            </p>
+            <div className="h-2.5 w-full overflow-hidden rounded-full bg-[var(--app-surface-elevated)]">
+              <div
+                className="h-full rounded-full bg-[#F97316] transition-all duration-500"
+                style={{ width: `${dailyScore}%` }}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1 tabular-nums">
+              <div className="rounded-2xl bg-[var(--app-surface-elevated)] px-3.5 py-2.5">
+                <p className="text-[11px] font-medium text-[var(--app-ink-muted)]">
+                  Target Weight
+                </p>
+                <p className="mt-0.5 text-base font-bold text-[#2563EB]">
+                  {goals.goalWeightKg > 0
+                    ? `${toUnit(goals.goalWeightKg).toFixed(1)} ${weightUnit}`
+                    : "—"}
+                </p>
+              </div>
+              <div className="rounded-2xl bg-[var(--app-surface-elevated)] px-3.5 py-2.5">
+                <p className="text-[11px] font-medium text-[var(--app-ink-muted)]">
+                  Height
+                </p>
+                <p className="mt-0.5 text-base font-bold text-[var(--app-ink)]">
+                  {userProfile.heightCm > 0 ? `${userProfile.heightCm} cm` : "—"}
+                </p>
+              </div>
+            </div>
           </CardContent>
         </Card>
 
-        {/* Actions */}
-        <div className="flex items-center gap-2.5">
-          {hasChanges && (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleReset}
-              className="h-11 rounded-xl border-[#27272A] bg-[#18181B] px-4 text-sm font-medium text-[#A1A1AA] hover:bg-[#27272A] hover:text-[#FAFAFA]"
-            >
-              <RotateCcw className="size-4" />
-              Reset
-            </Button>
-          )}
-          <Button
-            type="submit"
-            className="h-11 flex-1 rounded-xl bg-[#10B981] text-sm font-semibold text-[#09090B] hover:bg-[#10B981]/90"
-          >
-            <Check className="size-4 stroke-[2.5]" />
-            Save Daily Targets
-          </Button>
-        </div>
-      </form>
+        {/* Lifestyle Recap */}
+        <Card className="py-3">
+          <CardContent className="divide-y divide-[var(--app-border)]">
+            <div className="flex items-start gap-2.5 py-2.5">
+              <Activity className="mt-0.5 size-4 shrink-0 text-[#2563EB]" />
+              <div className="min-w-0 flex-1">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--app-ink-muted)]">
+                  Activity Level
+                </p>
+                <p className="mt-0.5 text-xs font-semibold text-[var(--app-ink)]">
+                  {userProfile.activityLevel || "Not set yet"}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-2.5 py-2.5">
+              <Utensils className="mt-0.5 size-4 shrink-0 text-[#F97316]" />
+              <div className="min-w-0 flex-1">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--app-ink-muted)]">
+                  Meal Rhythm
+                </p>
+                <p className="mt-0.5 text-xs font-semibold text-[var(--app-ink)]">
+                  {userProfile.mealFrequency || "Not set yet"}
+                </p>
+                {aiRecommendation?.meal_split_advice && (
+                  <p className="mt-0.5 text-[11px] text-[var(--app-ink-muted)]">
+                    {aiRecommendation.meal_split_advice}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-start gap-2.5 py-2.5">
+              <Moon className="mt-0.5 size-4 shrink-0 text-[var(--app-ink)]" />
+              <div className="min-w-0 flex-1">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--app-ink-muted)]">
+                  Sleep &amp; Recovery
+                </p>
+                <p className="mt-0.5 text-xs font-semibold text-[var(--app-ink)]">
+                  {userProfile.sleepHours || "Not set yet"}
+                </p>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Active Daily Targets with Quick Fine-Tuning */}
+        <Card className="bg-[var(--app-surface-elevated)] py-4 shadow-[0_6px_24px_rgba(17,18,20,0.06)]">
+          <CardContent className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-[var(--app-ink)]">
+                Active Daily Targets
+              </h2>
+              {weeklyLabel && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#F97316]/15 px-2.5 py-0.5 text-[11px] font-bold text-[#F97316] tabular-nums">
+                  {weekly !== undefined && weekly <= 0 ? (
+                    <TrendingDown className="size-3" />
+                  ) : (
+                    <TrendingUp className="size-3" />
+                  )}
+                  {weeklyLabel}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-[18px] bg-[var(--app-surface)] px-3.5 py-3">
+              <div>
+                <p className="text-[11px] font-semibold text-[var(--app-ink-muted)]">
+                  Daily Calories
+                </p>
+                <p className="mt-0.5 text-xl font-bold text-[#F97316] tabular-nums">
+                  {goals.dailyCalories > 0
+                    ? goals.dailyCalories.toLocaleString()
+                    : "—"}
+                  {goals.dailyCalories > 0 && (
+                    <span className="ml-1 text-xs font-semibold text-[var(--app-ink-muted)]">
+                      kcal
+                    </span>
+                  )}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 tabular-nums">
+                <button
+                  type="button"
+                  onClick={() => tweakCalories(-50)}
+                  aria-label="Decrease daily calories by 50"
+                  className="flex h-9 items-center gap-0.5 rounded-[12px] bg-[var(--app-surface-elevated)] px-2.5 text-xs font-bold text-[var(--app-ink)] shadow-xs hover:bg-[#F97316] hover:text-white"
+                >
+                  <Minus className="size-3" />
+                  50
+                </button>
+                <button
+                  type="button"
+                  onClick={() => tweakCalories(50)}
+                  aria-label="Increase daily calories by 50"
+                  className="flex h-9 items-center gap-0.5 rounded-[12px] bg-[var(--app-surface-elevated)] px-2.5 text-xs font-bold text-[var(--app-ink)] shadow-xs hover:bg-[#F97316] hover:text-white"
+                >
+                  <Plus className="size-3" />
+                  50
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-[18px] bg-[var(--app-surface)] px-3.5 py-3">
+              <div>
+                <p className="text-[11px] font-semibold text-[var(--app-ink-muted)]">
+                  Protein
+                </p>
+                <div className="mt-0.5 flex items-baseline gap-2 tabular-nums">
+                  <p className="text-xl font-bold text-[#2563EB]">
+                    {goals.dailyProtein > 0 ? goals.dailyProtein : "—"}
+                    {goals.dailyProtein > 0 && (
+                      <span className="ml-0.5 text-xs font-semibold text-[var(--app-ink-muted)]">
+                        g
+                      </span>
+                    )}
+                  </p>
+                  {goals.dailyCalories > 0 && goals.dailyProtein > 0 && (
+                    <span className="text-[11px] font-medium text-[var(--app-ink-muted)]">
+                      {proteinSharePct}%
+                      {proteinPerKg > 0
+                        ? ` · ${proteinPerKg.toFixed(1)} g/kg`
+                        : ""}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 tabular-nums">
+                <button
+                  type="button"
+                  onClick={() => tweakProtein(-5)}
+                  aria-label="Decrease daily protein by 5 grams"
+                  className="flex h-9 items-center gap-0.5 rounded-[12px] bg-[var(--app-surface-elevated)] px-2.5 text-xs font-bold text-[var(--app-ink)] shadow-xs hover:bg-[#F97316] hover:text-white"
+                >
+                  <Minus className="size-3" />
+                  5g
+                </button>
+                <button
+                  type="button"
+                  onClick={() => tweakProtein(5)}
+                  aria-label="Increase daily protein by 5 grams"
+                  className="flex h-9 items-center gap-0.5 rounded-[12px] bg-[var(--app-surface-elevated)] px-2.5 text-xs font-bold text-[var(--app-ink)] shadow-xs hover:bg-[#F97316] hover:text-white"
+                >
+                  <Plus className="size-3" />
+                  5g
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 tabular-nums">
+              <div className="rounded-[18px] bg-[var(--app-surface)] px-3.5 py-2.5">
+                <p className="text-[11px] font-semibold text-[var(--app-ink-muted)]">
+                  Carbs
+                </p>
+                <p className="mt-0.5 text-base font-bold text-[var(--app-ink)]">
+                  {activeCarbs > 0 ? `${activeCarbs}g` : "—"}
+                </p>
+              </div>
+              <div className="rounded-[18px] bg-[var(--app-surface)] px-3.5 py-2.5">
+                <p className="text-[11px] font-semibold text-[var(--app-ink-muted)]">
+                  Fat
+                </p>
+                <p className="mt-0.5 text-base font-bold text-[var(--app-ink)]">
+                  {activeFat > 0 ? `${activeFat}g` : "—"}
+                </p>
+              </div>
+            </div>
+
+            {aiRecommendation?.ai_rationale && (
+              <div className="flex items-start gap-2.5 rounded-[18px] border border-[#F97316]/30 bg-[#F97316]/10 px-3.5 py-3">
+                <Sparkles className="mt-0.5 size-4 shrink-0 text-[#F97316]" />
+                <p className="text-xs leading-relaxed text-[var(--app-ink)]">
+                  {aiRecommendation.ai_rationale}
+                </p>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Button
+          type="button"
+          onClick={resetOnboarding}
+          className="h-13 w-full rounded-[20px] bg-[#111214] text-sm font-bold text-white hover:bg-[#27292E] dark:bg-[#F97316] dark:hover:bg-[#EA580C]"
+        >
+          <Sparkles className="size-4 text-[#F97316] dark:text-white" />
+          Redo AI Onboarding
+        </Button>
+      </div>
     </div>
   );
 }

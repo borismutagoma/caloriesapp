@@ -14,43 +14,36 @@ import {
   Scale,
   Search,
   Sparkles,
+  Utensils,
   Wand2,
   X,
 } from "lucide-react";
+import {
+  type AddedMealSummary,
+  FoodAddedModal,
+} from "@/components/food-added-modal";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useTracker } from "@/context/tracker-context";
+import { resolveMealImage } from "@/lib/media-catalog";
+import {
+  type FoodSearchItem,
+  type OffProduct,
+  parseOffProducts,
+  type Per100gMacros,
+  scaleMacrosFromPer100g,
+  sumMealIngredients,
+  toNonNegativeNumber,
+} from "@/lib/nutrition-utils";
 import type { MealCategory, MealIngredient, MealPreset } from "@/lib/types";
 
 const CATEGORIES: MealCategory[] = ["Breakfast", "Lunch", "Dinner", "Snack"];
 const QUICK_AMOUNTS = [50, 100, 150, 200] as const;
 
 type PortionUnit = "g" | "ml";
-
-interface Per100gMacros {
-  kcal: number;
-  protein: number;
-  carbs: number;
-  fat: number;
-}
-
-interface FoodSearchItem {
-  id: string;
-  name: string;
-  brand: string | null;
-  per100g: Per100gMacros;
-}
-
-interface OffProduct {
-  code?: string;
-  _id?: string;
-  product_name?: string;
-  product_name_en?: string;
-  brands?: string;
-  nutriments?: Record<string, number | string | undefined>;
-}
+type LogTab = "manual" | "ai-scan";
 
 interface AnalyzeFoodResponse {
   name: string;
@@ -77,59 +70,6 @@ interface ParseMealResponse {
   error?: string;
 }
 
-function toNumber(val: unknown): number {
-  const n = Number(val);
-  return Number.isFinite(n) && n >= 0 ? n : 0;
-}
-
-function scaleFromBase(base: Per100gMacros, amount: number) {
-  return {
-    calories: String(Math.round((base.kcal * amount) / 100)),
-    protein: String(Math.round((base.protein * amount) / 100)),
-    carbs: String(Math.round((base.carbs * amount) / 100)),
-    fat: String(Math.round((base.fat * amount) / 100)),
-  };
-}
-
-function parseOffProducts(products: OffProduct[] | undefined): FoodSearchItem[] {
-  if (!Array.isArray(products)) return [];
-  const items: FoodSearchItem[] = [];
-
-  for (let i = 0; i < products.length; i++) {
-    const p = products[i];
-    const productName = (p.product_name || p.product_name_en || "").trim();
-    if (!productName) continue;
-
-    const n = p.nutriments ?? {};
-    const kcal =
-      toNumber(n["energy-kcal_100g"]) ||
-      toNumber(n["energy-kcal"]) ||
-      (toNumber(n["energy_100g"]) > 0
-        ? toNumber(n["energy_100g"]) / 4.184
-        : 0);
-    const protein = toNumber(n["proteins_100g"]) || toNumber(n["proteins"]);
-    const carbs =
-      toNumber(n["carbohydrates_100g"]) || toNumber(n["carbohydrates"]);
-    const fat = toNumber(n["fat_100g"]) || toNumber(n["fat"]);
-
-    const brand = p.brands?.split(",")[0]?.trim() || null;
-
-    items.push({
-      id: p.code || p._id || `off-${i}-${productName}`,
-      name: productName,
-      brand,
-      per100g: {
-        kcal: Number(kcal.toFixed(1)),
-        protein: Number(protein.toFixed(1)),
-        carbs: Number(carbs.toFixed(1)),
-        fat: Number(fat.toFixed(1)),
-      },
-    });
-  }
-
-  return items;
-}
-
 export function LogView() {
   const searchParams = useSearchParams();
   const { addMeal, addPreset, presets, totals, goals } = useTracker();
@@ -139,17 +79,18 @@ export function LogView() {
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const suppressSearchRef = useRef(false);
 
-  // Meal-level state
-  const [category, setCategory] = useState<MealCategory>("Breakfast");
+  const [activeTab, setActiveTab] = useState<LogTab>("manual");
+
+  // Zero auto-selected meal type or prefilled grams
+  const [category, setCategory] = useState<MealCategory | "">("");
   const [mealName, setMealName] = useState("");
   const [saveToFrequent, setSaveToFrequent] = useState(false);
   const [stagedIngredients, setStagedIngredients] = useState<MealIngredient[]>(
     []
   );
 
-  // Current ingredient staging fields
   const [ingredientName, setIngredientName] = useState("");
-  const [grams, setGrams] = useState("100");
+  const [grams, setGrams] = useState("");
   const [unit, setUnit] = useState<PortionUnit>("g");
   const [calories, setCalories] = useState("");
   const [protein, setProtein] = useState("");
@@ -157,55 +98,42 @@ export function LogView() {
   const [fat, setFat] = useState("");
   const [basePer100g, setBasePer100g] = useState<Per100gMacros | null>(null);
 
-  // Open Food Facts search state
   const [searchResults, setSearchResults] = useState<FoodSearchItem[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
 
-  // Natural-language meal parser state (Gemini /api/parse-meal)
   const [describeText, setDescribeText] = useState("");
   const [isParsingMeal, setIsParsingMeal] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
   const [parseNote, setParseNote] = useState<string | null>(null);
 
-  // Gemini AI photo scanner state (/api/analyze-food)
   const [isScanning, setIsScanning] = useState(false);
   const [aiNote, setAiNote] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
 
-  // Submission & feedback
   const [error, setError] = useState<string | null>(null);
-  const [lastAdded, setLastAdded] = useState<{
-    name: string;
-    calories: number;
-    protein: number;
-    savedPreset?: boolean;
-  } | null>(null);
+  const [lastAdded, setLastAdded] = useState<AddedMealSummary | null>(null);
   const [recentlyAddedPresetId, setRecentlyAddedPresetId] = useState<
     string | null
   >(null);
 
-  // Combined totals for the staged Meal Ingredients list
-  const stagedTotals = useMemo(() => {
-    return stagedIngredients.reduce(
-      (acc, item) => ({
-        calories: acc.calories + item.calories,
-        protein: acc.protein + item.protein,
-        carbs: acc.carbs + item.carbs,
-        fat: acc.fat + item.fat,
-      }),
-      { calories: 0, protein: 0, carbs: 0, fat: 0 }
-    );
-  }, [stagedIngredients]);
+  const stagedTotals = useMemo(
+    () => sumMealIngredients(stagedIngredients),
+    [stagedIngredients]
+  );
 
   useEffect(() => {
-    if (searchParams.get("quick") === "1") {
+    const q = searchParams.get("q");
+    if (q && q.trim().length > 0) {
+      setActiveTab("manual");
+      setIngredientName(q.trim());
+      ingredientInputRef.current?.focus();
+    } else if (searchParams.get("quick") === "1") {
       ingredientInputRef.current?.focus();
     }
   }, [searchParams]);
 
-  // Close search dropdown on outside click
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (
@@ -219,7 +147,6 @@ export function LogView() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  // Debounced (400ms) Open Food Facts product search
   useEffect(() => {
     const trimmed = ingredientName.trim();
     if (suppressSearchRef.current) {
@@ -250,12 +177,13 @@ export function LogView() {
           throw new Error(`Search failed (${res.status})`);
         }
         const data = (await res.json()) as { products?: OffProduct[] };
-        const parsed = parseOffProducts(data.products);
-        setSearchResults(parsed);
+        setSearchResults(parseOffProducts(data.products));
       } catch (err) {
         if ((err as Error).name === "AbortError") return;
         setSearchResults([]);
-        setSearchError("Couldn't reach Open Food Facts. Enter macros manually.");
+        setSearchError(
+          "Couldn't reach Open Food Facts. Enter macros manually."
+        );
       } finally {
         if (!controller.signal.aborted) {
           setIsSearching(false);
@@ -270,17 +198,17 @@ export function LogView() {
   }, [ingredientName]);
 
   const applyGramsToMacros = (base: Per100gMacros, gramsValue: number) => {
-    const scaled = scaleFromBase(base, gramsValue);
-    setCalories(scaled.calories);
-    setProtein(scaled.protein);
-    setCarbs(scaled.carbs);
-    setFat(scaled.fat);
+    const scaled = scaleMacrosFromPer100g(base, gramsValue);
+    setCalories(String(scaled.calories));
+    setProtein(String(scaled.protein));
+    setCarbs(String(scaled.carbs));
+    setFat(String(scaled.fat));
   };
 
   const resetCurrentIngredient = () => {
     suppressSearchRef.current = true;
     setIngredientName("");
-    setGrams("100");
+    setGrams("");
     setUnit("g");
     setCalories("");
     setProtein("");
@@ -316,8 +244,7 @@ export function LogView() {
 
   const handleGramsChange = (nextValue: string) => {
     setGrams(nextValue);
-    if (!basePer100g) return;
-    if (nextValue.trim() === "") return;
+    if (!basePer100g || nextValue.trim() === "") return;
     const numericGrams = Number(nextValue);
     if (Number.isFinite(numericGrams) && numericGrams >= 0) {
       applyGramsToMacros(basePer100g, numericGrams);
@@ -357,7 +284,9 @@ export function LogView() {
       grams: validGrams,
       calories: Math.round(kcalNum),
       protein: Math.round(proteinNum),
-      carbs: Math.round(Number.isFinite(carbsNum) && carbsNum >= 0 ? carbsNum : 0),
+      carbs: Math.round(
+        Number.isFinite(carbsNum) && carbsNum >= 0 ? carbsNum : 0
+      ),
       fat: Math.round(Number.isFinite(fatNum) && fatNum >= 0 ? fatNum : 0),
     };
 
@@ -373,6 +302,7 @@ export function LogView() {
 
   const handleEditStagedIngredient = (item: MealIngredient) => {
     suppressSearchRef.current = true;
+    setActiveTab("manual");
     setIngredientName(item.name);
     const isMl = item.amountLabel.toLowerCase().endsWith("ml");
     setUnit(isMl ? "ml" : "g");
@@ -419,10 +349,10 @@ export function LogView() {
         name: item.name,
         amountLabel: item.portion_label || `${item.grams}g`,
         grams: item.grams,
-        calories: Math.round(toNumber(item.kcal)),
-        protein: Math.round(toNumber(item.protein)),
-        carbs: Math.round(toNumber(item.carbs)),
-        fat: Math.round(toNumber(item.fat)),
+        calories: Math.round(toNonNegativeNumber(item.kcal)),
+        protein: Math.round(toNonNegativeNumber(item.protein)),
+        carbs: Math.round(toNonNegativeNumber(item.carbs)),
+        fat: Math.round(toNonNegativeNumber(item.fat)),
       }));
 
       setStagedIngredients((prev) => [...prev, ...parsedItems]);
@@ -470,14 +400,14 @@ export function LogView() {
       }
 
       const per100g: Per100gMacros = {
-        kcal: toNumber(data.kcal_per_100g),
-        protein: toNumber(data.protein_per_100g),
-        carbs: toNumber(data.carbs_per_100g),
-        fat: toNumber(data.fat_per_100g),
+        kcal: toNonNegativeNumber(data.kcal_per_100g),
+        protein: toNonNegativeNumber(data.protein_per_100g),
+        carbs: toNonNegativeNumber(data.carbs_per_100g),
+        fat: toNonNegativeNumber(data.fat_per_100g),
       };
       const estimatedGrams =
-        toNumber(data.estimated_grams) > 0
-          ? Math.round(toNumber(data.estimated_grams))
+        toNonNegativeNumber(data.estimated_grams) > 0
+          ? Math.round(toNonNegativeNumber(data.estimated_grams))
           : 100;
 
       suppressSearchRef.current = true;
@@ -489,6 +419,7 @@ export function LogView() {
       setAiNote(
         data.ai_note || "Estimated by AI — verify grams or add to meal."
       );
+      setActiveTab("manual");
     } catch (err) {
       setScanError(
         err instanceof Error
@@ -506,68 +437,94 @@ export function LogView() {
   const handleSubmitMeal = (e: React.FormEvent) => {
     e.preventDefault();
 
-    // Case 1: Multi-ingredient meal staged in the Meal Ingredients tray
-    if (stagedIngredients.length > 0) {
-      const fallbackName =
-        stagedIngredients.length === 1
-          ? stagedIngredients[0].name
-          : `${category} (${stagedIngredients[0].name} + ${
-              stagedIngredients.length - 1
-            })`;
-      const finalName = mealName.trim() || fallbackName;
+    if (!category) {
+      setError("Select a meal type (Breakfast, Lunch, Dinner, or Snack).");
+      return;
+    }
 
-      setError(null);
+    if (stagedIngredients.length > 0) {
+      let finalItems = [...stagedIngredients];
+
+      if (ingredientName.trim() && calories.trim() !== "") {
+        const extraKcal = Number(calories);
+        if (!Number.isNaN(extraKcal) && extraKcal >= 0) {
+          const extraGrams = Number(grams);
+          const validGrams =
+            grams.trim() !== "" &&
+            Number.isFinite(extraGrams) &&
+            extraGrams > 0
+              ? Math.round(extraGrams)
+              : 100;
+          finalItems.push({
+            id: `ing-final-${Date.now()}`,
+            name: ingredientName.trim(),
+            amountLabel: `${validGrams}${unit}`,
+            grams: validGrams,
+            calories: Math.round(extraKcal),
+            protein: Math.round(toNonNegativeNumber(protein)),
+            carbs: Math.round(toNonNegativeNumber(carbs)),
+            fat: Math.round(toNonNegativeNumber(fat)),
+          });
+        }
+      }
+
+      const finalTotals = sumMealIngredients(finalItems);
+      const finalName =
+        mealName.trim() ||
+        (finalItems.length === 1
+          ? finalItems[0].name
+          : `${category} (${finalItems.length} items)`);
+
       addMeal({
         name: finalName,
         category,
-        calories: stagedTotals.calories,
-        protein: stagedTotals.protein,
-        carbs: stagedTotals.carbs,
-        fat: stagedTotals.fat,
-        ingredients: stagedIngredients,
+        calories: finalTotals.calories,
+        protein: finalTotals.protein,
+        carbs: finalTotals.carbs,
+        fat: finalTotals.fat,
+        ingredients: finalItems,
       });
 
       if (saveToFrequent) {
         addPreset({
           name: finalName,
           category,
-          calories: stagedTotals.calories,
-          protein: stagedTotals.protein,
-          carbs: stagedTotals.carbs,
-          fat: stagedTotals.fat,
-          ingredients: stagedIngredients,
+          calories: finalTotals.calories,
+          protein: finalTotals.protein,
+          carbs: finalTotals.carbs,
+          fat: finalTotals.fat,
+          ingredients: finalItems,
         });
       }
 
       setLastAdded({
         name: finalName,
-        calories: stagedTotals.calories,
-        protein: stagedTotals.protein,
+        category,
+        calories: finalTotals.calories,
+        protein: finalTotals.protein,
         savedPreset: saveToFrequent,
       });
-
       setStagedIngredients([]);
       setMealName("");
       setSaveToFrequent(false);
       setParseNote(null);
-      setParseError(null);
+      setError(null);
       resetCurrentIngredient();
       return;
     }
 
-    // Case 2: Seamless single-item fallback when Meal Ingredients list is empty
-    const trimmedName = mealName.trim() || ingredientName.trim();
+    const trimmedName = (mealName.trim() || ingredientName.trim()).trim();
     const kcalNum = Number(calories);
     const proteinNum = Number(protein || 0);
     const carbsNum = Number(carbs || 0);
     const fatNum = Number(fat || 0);
 
     if (!trimmedName) {
-      setError("Enter an ingredient or meal name.");
+      setError("Enter a meal or food name first.");
       return;
     }
-    if (!calories || Number.isNaN(kcalNum) || kcalNum <= 0) {
-      setError("Enter a valid calorie amount.");
+    if (calories.trim() === "" || Number.isNaN(kcalNum) || kcalNum <= 0) {
+      setError("Enter valid calories greater than 0.");
       return;
     }
     if (Number.isNaN(proteinNum) || proteinNum < 0) {
@@ -575,36 +532,42 @@ export function LogView() {
       return;
     }
 
-    setError(null);
+    const parsedGrams = Number(grams);
+    const finalName =
+      grams.trim() !== "" && Number.isFinite(parsedGrams) && parsedGrams > 0
+        ? `${trimmedName} (${Math.round(parsedGrams)}${unit})`
+        : trimmedName;
+
     addMeal({
-      name: trimmedName,
+      name: finalName,
       category,
-      calories: kcalNum,
-      protein: proteinNum,
-      carbs: carbsNum,
-      fat: fatNum,
+      calories: Math.round(kcalNum),
+      protein: Math.round(proteinNum),
+      carbs: Math.round(toNonNegativeNumber(carbsNum)),
+      fat: Math.round(toNonNegativeNumber(fatNum)),
     });
 
     if (saveToFrequent) {
       addPreset({
-        name: trimmedName,
+        name: finalName,
         category,
         calories: Math.round(kcalNum),
         protein: Math.round(proteinNum),
-        carbs: Math.round(Number.isFinite(carbsNum) && carbsNum >= 0 ? carbsNum : 0),
-        fat: Math.round(Number.isFinite(fatNum) && fatNum >= 0 ? fatNum : 0),
+        carbs: Math.round(toNonNegativeNumber(carbsNum)),
+        fat: Math.round(toNonNegativeNumber(fatNum)),
       });
     }
 
     setLastAdded({
-      name: trimmedName,
+      name: finalName,
+      category,
       calories: Math.round(kcalNum),
       protein: Math.round(proteinNum),
       savedPreset: saveToFrequent,
     });
-
     setMealName("");
     setSaveToFrequent(false);
+    setError(null);
     resetCurrentIngredient();
   };
 
@@ -618,786 +581,667 @@ export function LogView() {
       fat: preset.fat,
       ingredients: preset.ingredients,
     });
+    setRecentlyAddedPresetId(preset.id);
     setLastAdded({
       name: preset.name,
+      category: preset.category,
       calories: preset.calories,
       protein: preset.protein,
     });
-    setRecentlyAddedPresetId(preset.id);
-    window.setTimeout(() => {
-      setRecentlyAddedPresetId((current) =>
-        current === preset.id ? null : current
-      );
-    }, 1400);
+    window.setTimeout(() => setRecentlyAddedPresetId(null), 1200);
   };
 
-  const handleFillFromPreset = (preset: MealPreset) => {
-    setCategory(preset.category);
-    setError(null);
-    setParseError(null);
-    setScanError(null);
-
-    if (preset.ingredients && preset.ingredients.length > 0) {
-      // Load full multi-ingredient preset directly into the builder tray
-      setStagedIngredients(
-        preset.ingredients.map((item, idx) => ({
-          ...item,
-          id: `preset-load-${Date.now()}-${idx}`,
-        }))
-      );
-      setMealName(preset.name);
-      resetCurrentIngredient();
-      return;
-    }
-
-    // Single-item preset fills the current ingredient editor
-    suppressSearchRef.current = true;
-    setIngredientName(preset.name);
-    setGrams("100");
-    setUnit("g");
-    setBasePer100g({
-      kcal: preset.calories,
-      protein: preset.protein,
-      carbs: preset.carbs,
-      fat: preset.fat,
-    });
-    setCalories(String(preset.calories));
-    setProtein(String(preset.protein));
-    setCarbs(String(preset.carbs));
-    setFat(String(preset.fat));
-    setAiNote(null);
-    setSearchOpen(false);
-    ingredientInputRef.current?.focus();
-  };
-
-  const hasStaged = stagedIngredients.length > 0;
+  const proteinPctBar = Math.min(
+    100,
+    Math.round((toNonNegativeNumber(protein) / Math.max(1, goals.dailyProtein || 150)) * 100)
+  );
+  const carbsPctBar = Math.min(
+    100,
+    Math.round((toNonNegativeNumber(carbs) / Math.max(1, goals.dailyCarbs || 220)) * 100)
+  );
+  const fatPctBar = Math.min(
+    100,
+    Math.round((toNonNegativeNumber(fat) / Math.max(1, goals.dailyFat || 70)) * 100)
+  );
 
   return (
-    <div className="space-y-4">
-      {/* Header with live daily counter synced to Today */}
-      <header className="flex items-end justify-between gap-2">
-        <div>
-          <p className="text-xs font-medium text-[#A1A1AA]">Meal Builder</p>
-          <h1 className="text-2xl font-bold tracking-tight text-[#FAFAFA]">
-            Log Meal
-          </h1>
-        </div>
-        <div
-          aria-live="polite"
-          className="rounded-xl border border-[#27272A] bg-[#18181B] px-3 py-1.5 text-right tabular-nums"
-        >
-          <p className="text-xs font-semibold text-[#10B981]">
-            {totals.calories.toLocaleString()}{" "}
-            <span className="font-normal text-[#A1A1AA]">
-              / {goals.dailyCalories.toLocaleString()} kcal
-            </span>
-          </p>
-          <p className="text-[11px] font-medium text-[#8B5CF6]">
-            {totals.protein}g / {goals.dailyProtein}g P
-          </p>
-        </div>
-      </header>
+    <div className="space-y-5">
+      {/* Animated Celebration Modal with Full-Bleed Food Photography (Figma 29:1331) */}
+      <FoodAddedModal meal={lastAdded} onClose={() => setLastAdded(null)} />
 
-      {/* Inline confirmation banner */}
-      {lastAdded && (
-        <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#10B981]/30 bg-[#10B981]/10 px-3.5 py-2.5 text-xs">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-[#10B981] text-[#09090B]">
-              <Check className="size-3.5 stroke-[3]" />
-            </span>
-            <p className="truncate text-[#FAFAFA] tabular-nums">
-              Logged <span className="font-semibold">{lastAdded.name}</span>{" "}
-              (+{lastAdded.calories} kcal, +{lastAdded.protein}g P)
-              {lastAdded.savedPreset ? " · Saved to Frequent" : ""}
+      {/* Curved Header with Manual | AI Scan Toggle matching Figma 33:1422 */}
+      <header
+        style={{ backgroundColor: "var(--app-header-bg)" }}
+        className="rounded-b-[32px] px-5 pt-6 pb-6 text-white"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-white">
+              Add New Meal
+            </h1>
+            <p className="mt-0.5 text-xs font-medium text-white/60 tabular-nums">
+              {totals.calories.toLocaleString()} /{" "}
+              {goals.dailyCalories > 0
+                ? goals.dailyCalories.toLocaleString()
+                : "—"}{" "}
+              kcal · {totals.protein}g / {goals.dailyProtein || "—"}g P
             </p>
           </div>
           <Link
             href="/"
-            className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-[#10B981] hover:underline"
+            className="rounded-[12px] bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/20"
           >
             Today
-            <ArrowRight className="size-3.5" />
           </Link>
         </div>
-      )}
 
-      {/* Multi-Ingredient Meal Builder Card */}
-      <Card className="overflow-visible py-4">
-        <CardContent className="space-y-4">
-          {/* AI Quick Input Strip: Quick Describe Meal + Scan Label / Food */}
-          <div className="space-y-2.5">
-            {/* Quick Describe Meal (Natural-Language Gemini Parser) */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <Label
-                  htmlFor="quick-describe-meal"
-                  className="flex items-center gap-1.5 text-xs font-medium text-[#FAFAFA]"
-                >
-                  <Wand2 className="size-3.5 text-[#8B5CF6]" />
-                  Quick Describe Meal
-                </Label>
-                <span className="inline-flex items-center gap-1 rounded-full border border-[#8B5CF6]/30 bg-[#8B5CF6]/10 px-2 py-0.5 text-[10px] font-semibold text-[#8B5CF6]">
-                  <Sparkles className="size-2.5" />
-                  AI Parse
-                </span>
-              </div>
+        {/* Manual | AI Scan Segmented Pill Switcher (exact match to Figma 33:1422) */}
+        <div
+          role="tablist"
+          aria-label="Meal logging mode"
+          className="mt-4 grid grid-cols-2 gap-1.5 rounded-[18px] bg-[#24262B] p-1.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "manual"}
+            onClick={() => setActiveTab("manual")}
+            className={`h-10 rounded-[14px] text-sm font-semibold transition-all ${
+              activeTab === "manual"
+                ? "bg-[#52565F] text-white shadow-sm"
+                : "text-white/65 hover:text-white"
+            }`}
+          >
+            Manual
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "ai-scan"}
+            onClick={() => setActiveTab("ai-scan")}
+            className={`flex h-10 items-center justify-center gap-1.5 rounded-[14px] text-sm font-semibold transition-all ${
+              activeTab === "ai-scan"
+                ? "bg-[#F97316] text-white shadow-sm"
+                : "text-white/65 hover:text-white"
+            }`}
+          >
+            <Sparkles className="size-3.5" />
+            AI Scan
+          </button>
+        </div>
+      </header>
 
-              <div className="flex items-center gap-2">
-                <Input
-                  id="quick-describe-meal"
-                  placeholder="250ml lait entier, 2 slices bread, 1 spoon honey..."
-                  value={describeText}
-                  disabled={isParsingMeal}
-                  onChange={(e) => setDescribeText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      handleParseNaturalMeal();
-                    }
-                  }}
-                  className="h-10 flex-1 rounded-xl border-[#27272A] bg-[#09090B] text-xs text-[#FAFAFA] placeholder:text-[#A1A1AA]/60 focus-visible:border-[#8B5CF6]"
-                />
-                <Button
-                  type="button"
-                  disabled={isParsingMeal || !describeText.trim()}
-                  onClick={handleParseNaturalMeal}
-                  className="h-10 shrink-0 rounded-xl bg-[#8B5CF6] px-3.5 text-xs font-semibold text-[#FAFAFA] hover:bg-[#8B5CF6]/90 disabled:opacity-50"
-                >
-                  {isParsingMeal ? (
-                    <Loader2 className="size-4 animate-spin" />
-                  ) : (
-                    <>
-                      <Sparkles className="size-3.5" />
-                      Parse
-                    </>
-                  )}
-                </Button>
-              </div>
-
-              {parseNote && (
-                <div className="flex items-center justify-between gap-2 rounded-xl border border-[#8B5CF6]/30 bg-[#8B5CF6]/10 px-3 py-1.5 text-[11px] text-[#FAFAFA]">
-                  <span className="flex items-center gap-1.5">
-                    <Sparkles className="size-3 shrink-0 text-[#8B5CF6]" />
-                    {parseNote}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setParseNote(null)}
-                    aria-label="Dismiss parse note"
-                    className="text-[#A1A1AA] hover:text-[#FAFAFA]"
-                  >
-                    <X className="size-3" />
-                  </button>
+      <div className="space-y-4 px-5">
+        {/* ===================== TAB 2: AI SCAN & QUICK DESCRIBE ===================== */}
+        {activeTab === "ai-scan" && (
+          <div className="space-y-3.5">
+            {/* AI Natural Language Describe */}
+            <Card className="bg-white py-4 shadow-[0_6px_24px_rgba(17,18,20,0.05)]">
+              <CardContent className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="flex size-8 items-center justify-center rounded-xl bg-[#FFF7ED] text-[#F97316]">
+                      <Wand2 className="size-4" />
+                    </span>
+                    <div>
+                      <h2 className="text-sm font-bold text-[#111214]">
+                        Quick Describe Meal
+                      </h2>
+                      <p className="text-[11px] text-[#676C75]">
+                        Type naturally — AI splits every ingredient &amp; macro
+                      </p>
+                    </div>
+                  </div>
                 </div>
-              )}
 
-              {parseError && (
-                <p
-                  role="alert"
-                  className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-400"
-                >
-                  {parseError}
-                </p>
-              )}
-            </div>
-
-            {/* AI Food Label & Meal Scanner */}
-            <div>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleScanImage}
-                className="hidden"
-                aria-label="Scan food label or plated meal"
-              />
-              <button
-                type="button"
-                disabled={isScanning}
-                onClick={() => fileInputRef.current?.click()}
-                className="group flex w-full items-center justify-between rounded-xl border border-[#27272A] bg-[#09090B] px-3 py-2 text-left transition-all hover:border-[#8B5CF6]/60 active:scale-[0.99] disabled:cursor-wait disabled:opacity-75"
-              >
-                <div className="flex items-center gap-2.5">
-                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#8B5CF6]/15 text-[#8B5CF6] transition-colors group-hover:bg-[#8B5CF6]/25">
-                    {isScanning ? (
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="text"
+                    aria-label="Describe your meal"
+                    placeholder="e.g. 250ml milk, 2 slices bread, 1 spoon honey"
+                    value={describeText}
+                    onChange={(e) => setDescribeText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleParseNaturalMeal();
+                      }
+                    }}
+                    className="h-12 flex-1 rounded-[16px] border-2 border-transparent bg-[#F3F3F4] text-sm font-medium text-[#111214] placeholder:text-[#676C75] focus-visible:border-[#F97316] focus-visible:bg-white focus-visible:ring-4 focus-visible:ring-[#F97316]/15"
+                  />
+                  <Button
+                    type="button"
+                    disabled={isParsingMeal || !describeText.trim()}
+                    onClick={() => void handleParseNaturalMeal()}
+                    className="h-12 shrink-0 rounded-[16px] bg-[#F97316] px-4 text-xs font-bold text-white hover:bg-[#EA580C]"
+                  >
+                    {isParsingMeal ? (
                       <Loader2 className="size-4 animate-spin" />
                     ) : (
-                      <Camera className="size-4" />
+                      "Parse"
                     )}
+                  </Button>
+                </div>
+
+                {parseError && (
+                  <p className="rounded-xl bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                    {parseError}
+                  </p>
+                )}
+                {parseNote && (
+                  <p className="rounded-xl bg-[#F0FDF4] px-3 py-2 text-xs font-medium text-[#15803D]">
+                    {parseNote}
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Camera / Nutrition Label AI Scanner */}
+            <Card className="bg-white py-4 shadow-[0_6px_24px_rgba(17,18,20,0.05)]">
+              <CardContent className="space-y-3">
+                <div className="flex items-center gap-2">
+                  <span className="flex size-8 items-center justify-center rounded-xl bg-[#DBEAFE] text-[#2563EB]">
+                    <Camera className="size-4" />
                   </span>
                   <div>
-                    <p className="text-xs font-semibold text-[#FAFAFA]">
-                      {isScanning ? "Analyzing photo..." : "Scan Label / Food"}
-                    </p>
-                    <p className="text-[11px] text-[#A1A1AA]">
-                      {isScanning
-                        ? "Estimating grams & per-100g macros"
-                        : "Snap a nutrition label or plated dish"}
+                    <h2 className="text-sm font-bold text-[#111214]">
+                      Scan Label or Food Photo
+                    </h2>
+                    <p className="text-[11px] text-[#676C75]">
+                      Snap a nutrition label or plate for instant macro
+                      estimates
                     </p>
                   </div>
                 </div>
-                <span className="rounded-full border border-[#27272A] bg-[#18181B] px-2 py-0.5 text-[10px] font-medium text-[#A1A1AA]">
-                  Camera
-                </span>
-              </button>
 
-              {aiNote && (
-                <div className="mt-2 flex items-start justify-between gap-2 rounded-xl border border-[#8B5CF6]/30 bg-[#8B5CF6]/10 px-3 py-2 text-xs">
-                  <div className="flex items-start gap-2 text-[#FAFAFA]">
-                    <Sparkles className="mt-0.5 size-3.5 shrink-0 text-[#8B5CF6]" />
-                    <span className="leading-snug">{aiNote}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setAiNote(null)}
-                    aria-label="Dismiss AI note"
-                    className="shrink-0 text-[#A1A1AA] hover:text-[#FAFAFA]"
-                  >
-                    <X className="size-3.5" />
-                  </button>
-                </div>
-              )}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handleScanImage}
+                  className="hidden"
+                />
 
-              {scanError && (
-                <p
-                  role="alert"
-                  className="mt-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-400"
+                <button
+                  type="button"
+                  disabled={isScanning}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex h-13 w-full items-center justify-center gap-2 rounded-[18px] bg-[#111214] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#27292E] disabled:opacity-50"
                 >
-                  {scanError}
-                </p>
-              )}
+                  {isScanning ? (
+                    <>
+                      <Loader2 className="size-4 animate-spin" />
+                      Scanning with Gemini Vision...
+                    </>
+                  ) : (
+                    <>
+                      <Camera className="size-4 text-[#F97316]" />
+                      Take Photo or Upload Label
+                    </>
+                  )}
+                </button>
+
+                {scanError && (
+                  <p className="rounded-xl bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                    {scanError}
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        )}
+
+        {/* ===================== MAIN MEAL FORM (FIGMA 33:1422) ===================== */}
+        <form onSubmit={handleSubmitMeal} className="space-y-4">
+          {/* Meal Type Selector — ZERO auto-selected; Active turns Tabata Blue #2563EB */}
+          <div className="space-y-2">
+            <Label className="text-sm font-bold text-[var(--app-ink)]">
+              Meal Type
+            </Label>
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              {CATEGORIES.map((cat) => {
+                const selected = category === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setCategory(cat);
+                      setError(null);
+                    }}
+                    className={`flex h-12 items-center justify-between gap-2 rounded-[16px] px-3.5 text-xs font-semibold transition-all ${
+                      selected
+                        ? "bg-[#2563EB] text-white ring-4 ring-[#2563EB]/20"
+                        : "bg-[var(--app-surface)] text-[var(--app-ink)] hover:opacity-90"
+                    }`}
+                  >
+                    <span>{cat}</span>
+                    <span
+                      className={`flex size-4 shrink-0 items-center justify-center rounded-[5px] border-2 ${
+                        selected
+                          ? "border-white bg-white/15"
+                          : "border-[var(--app-ink-muted)]"
+                      }`}
+                    >
+                      {selected && (
+                        <span className="size-1.5 rounded-full bg-white" />
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          <form onSubmit={handleSubmitMeal} className="space-y-4">
-            {/* Meal category pills */}
-            <div className="space-y-1.5">
-              <Label className="text-xs font-medium text-[#A1A1AA]">
-                Meal Type
-              </Label>
-              <div className="grid grid-cols-4 gap-1.5">
-                {CATEGORIES.map((cat) => {
-                  const active = category === cat;
-                  return (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setCategory(cat)}
-                      className={`h-9 rounded-xl border text-xs font-semibold transition-colors ${
-                        active
-                          ? "border-[#10B981] bg-[#10B981]/15 text-[#10B981]"
-                          : "border-[#27272A] bg-[#09090B] text-[#A1A1AA] hover:text-[#FAFAFA]"
-                      }`}
+          {/* Staged Ingredients List (Multi-Ingredient Builder) */}
+          {stagedIngredients.length > 0 && (
+            <Card className="bg-white py-3.5 shadow-[0_6px_24px_rgba(17,18,20,0.05)]">
+              <CardContent className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#111214]">
+                    <Layers className="size-3.5 text-[#F97316]" />
+                    Meal Plate ({stagedIngredients.length} items)
+                  </span>
+                  <span className="text-xs font-bold text-[#F97316] tabular-nums">
+                    {stagedTotals.calories} kcal · {stagedTotals.protein}g P
+                  </span>
+                </div>
+
+                <div className="space-y-1.5">
+                  {stagedIngredients.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 rounded-2xl bg-[#F3F3F4] px-3 py-2 text-xs"
                     >
-                      {cat}
-                    </button>
-                  );
-                })}
-              </div>
+                      <button
+                        type="button"
+                        onClick={() => handleEditStagedIngredient(item)}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <p className="truncate font-semibold text-[#111214]">
+                          {item.name}{" "}
+                          <span className="font-normal text-[#676C75]">
+                            ({item.amountLabel})
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-[#676C75] tabular-nums">
+                          {item.calories} kcal · {item.protein}g P ·{" "}
+                          {item.carbs}g C · {item.fat}g F
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveIngredient(item.id)}
+                        aria-label={`Remove ${item.name}`}
+                        className="flex size-7 items-center justify-center rounded-lg bg-white text-[#676C75] hover:text-red-600"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Meal Name Input matching Figma 33:1422 */}
+          <div className="space-y-1.5">
+            <Label
+              htmlFor="meal-name-input"
+              className="text-sm font-bold text-[var(--app-ink)]"
+            >
+              Meal Name{" "}
+              <span className="text-xs font-normal text-[var(--app-ink-muted)]">
+                (optional if single item)
+              </span>
+            </Label>
+            <div className="flex items-center gap-2.5 rounded-[18px] border-2 border-transparent bg-[var(--app-surface)] px-4 transition-all focus-within:border-[#F97316] focus-within:bg-[var(--app-surface-elevated)] focus-within:ring-4 focus-within:ring-[#F97316]/15">
+              <Utensils className="size-4 shrink-0 text-[var(--app-ink)]" />
+              <Input
+                id="meal-name-input"
+                type="text"
+                placeholder="Enter your meal name..."
+                value={mealName}
+                onChange={(e) => setMealName(e.target.value)}
+                className="h-12 border-0 bg-transparent px-0 text-sm font-medium text-[var(--app-ink)] shadow-none placeholder:text-[var(--app-ink-muted)] focus-visible:ring-0"
+              />
             </div>
+          </div>
 
-            {/* Current Ingredient Staging Area */}
-            <div className="space-y-3.5 rounded-xl border border-[#27272A]/80 bg-[#09090B]/40 p-3">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
-                  Current Ingredient
-                </span>
-                <span className="text-[10px] text-[#A1A1AA]">
-                  Open Food Facts Search
-                </span>
-              </div>
-
-              {/* Food search input with debounced dropdown */}
-              <div ref={searchContainerRef} className="relative">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-[#A1A1AA]" />
+          {/* Search Open Food Facts + Portion Weight + Macros */}
+          {activeTab === "manual" && (
+            <div className="space-y-3.5">
+              <div ref={searchContainerRef} className="relative space-y-1.5">
+                <Label
+                  htmlFor="ingredient-search"
+                  className="text-sm font-bold text-[var(--app-ink)]"
+                >
+                  Food / Ingredient Search
+                </Label>
+                <div className="flex items-center gap-2.5 rounded-[18px] border-2 border-transparent bg-[var(--app-surface)] px-4 transition-all focus-within:border-[#F97316] focus-within:bg-[var(--app-surface-elevated)] focus-within:ring-4 focus-within:ring-[#F97316]/15">
+                  <Search className="size-4 shrink-0 text-[var(--app-ink-muted)]" />
                   <Input
                     ref={ingredientInputRef}
-                    id="ingredient-name"
-                    autoComplete="off"
-                    placeholder="Search food (e.g. lait entier, bread, honey)..."
+                    id="ingredient-search"
+                    type="text"
+                    placeholder="Search Open Food Facts or type item..."
                     value={ingredientName}
+                    onChange={(e) => setIngredientName(e.target.value)}
                     onFocus={() => {
                       if (searchResults.length > 0) setSearchOpen(true);
                     }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") setSearchOpen(false);
-                    }}
-                    onChange={(e) => setIngredientName(e.target.value)}
-                    className="h-10 rounded-xl border-[#27272A] bg-[#09090B] pr-9 pl-9 text-sm text-[#FAFAFA] placeholder:text-[#A1A1AA]/60 focus-visible:border-[#10B981]"
+                    className="h-12 border-0 bg-transparent px-0 text-sm font-medium text-[var(--app-ink)] shadow-none placeholder:text-[var(--app-ink-muted)] focus-visible:ring-0"
                   />
-                  {isSearching ? (
-                    <Loader2 className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-[#10B981]" />
-                  ) : ingredientName ? (
-                    <button
-                      type="button"
-                      aria-label="Clear ingredient search"
-                      onClick={() => {
-                        suppressSearchRef.current = true;
-                        setIngredientName("");
-                        setSearchResults([]);
-                        setSearchOpen(false);
-                        setBasePer100g(null);
-                        ingredientInputRef.current?.focus();
-                      }}
-                      className="absolute top-1/2 right-2.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-md text-[#A1A1AA] hover:text-[#FAFAFA]"
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  ) : null}
+                  {isSearching && (
+                    <Loader2 className="size-4 shrink-0 animate-spin text-[#F97316]" />
+                  )}
                 </div>
 
-                {/* Open Food Facts Dropdown */}
-                {searchOpen && ingredientName.trim().length >= 2 && (
-                  <div
-                    role="listbox"
-                    aria-label="Food search results"
-                    className="absolute right-0 left-0 z-30 mt-1 overflow-hidden rounded-xl border border-[#27272A] bg-[#09090B] shadow-2xl"
-                  >
-                    {isSearching ? (
-                      <div className="flex items-center gap-2 px-3.5 py-3 text-xs text-[#A1A1AA]">
-                        <Loader2 className="size-3.5 animate-spin text-[#10B981]" />
-                        Searching Open Food Facts...
-                      </div>
-                    ) : searchError ? (
-                      <div className="px-3.5 py-3 text-xs text-[#A1A1AA]">
-                        {searchError}
-                      </div>
-                    ) : searchResults.length === 0 ? (
-                      <div className="px-3.5 py-3 text-xs text-[#A1A1AA]">
-                        No products found for &ldquo;{ingredientName.trim()}&rdquo;
-                      </div>
+                {searchError && (
+                  <p className="text-[11px] font-medium text-[var(--app-ink-muted)]">
+                    {searchError}
+                  </p>
+                )}
+
+                {searchOpen && (searchResults.length > 0 || isSearching) && (
+                  <div className="absolute inset-x-0 top-full z-30 mt-1.5 max-h-60 overflow-y-auto rounded-[20px] border border-[var(--app-border)] bg-[var(--app-surface-elevated)] p-1.5 shadow-xl">
+                    {searchResults.length === 0 && isSearching ? (
+                      <p className="px-3 py-3 text-center text-xs text-[var(--app-ink-muted)]">
+                        Searching database...
+                      </p>
                     ) : (
-                      <div className="max-h-60 divide-y divide-[#27272A] overflow-y-auto">
-                        {searchResults.map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            role="option"
-                            aria-selected={false}
-                            onClick={() => handleSelectFood(item)}
-                            className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[#18181B]"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-xs font-semibold text-[#FAFAFA]">
-                                {item.name}
+                      searchResults.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => handleSelectFood(item)}
+                          className="flex w-full items-center justify-between gap-2 rounded-2xl px-3 py-2.5 text-left transition-colors hover:bg-[var(--app-surface)]"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-[var(--app-ink)]">
+                              {item.name}
+                            </p>
+                            {item.brand && (
+                              <p className="truncate text-[11px] text-[var(--app-ink-muted)]">
+                                {item.brand}
                               </p>
-                              {item.brand && (
-                                <p className="truncate text-[11px] text-[#A1A1AA]">
-                                  {item.brand}
-                                </p>
-                              )}
-                            </div>
-                            <div className="shrink-0 text-right tabular-nums">
-                              <p className="text-xs font-semibold text-[#10B981]">
-                                {Math.round(item.per100g.kcal)} kcal
-                              </p>
-                              <p className="text-[11px] font-medium text-[#8B5CF6]">
-                                {item.per100g.protein}g P{" "}
-                                <span className="text-[10px] font-normal text-[#A1A1AA]">
-                                  / 100g
-                                </span>
-                              </p>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
+                            )}
+                          </div>
+                          <span className="shrink-0 rounded-xl bg-[#F97316]/15 px-2 py-1 text-[11px] font-bold text-[#F97316] tabular-nums">
+                            {Math.round(item.per100g.kcal)} kcal/100g
+                          </span>
+                        </button>
+                      ))
                     )}
                   </div>
                 )}
               </div>
 
-              {/* Weight / Portion input + g/ml toggle + quick chips */}
-              <div className="space-y-1.5">
+              {aiNote && (
+                <div className="flex items-start gap-2 rounded-2xl border border-[#F97316]/30 bg-[#F97316]/10 px-3.5 py-2.5 text-xs text-[var(--app-ink)]">
+                  <Sparkles className="mt-0.5 size-3.5 shrink-0 text-[#F97316]" />
+                  <span>{aiNote}</span>
+                </div>
+              )}
+
+              {/* Weight / Portion (starts blank "") */}
+              <div className="space-y-2 rounded-[20px] border border-[var(--app-border)] bg-[var(--app-surface)] p-3.5">
                 <div className="flex items-center justify-between">
                   <Label
-                    htmlFor="meal-grams"
-                    className="flex items-center gap-1.5 text-xs font-medium text-[#A1A1AA]"
+                    htmlFor="portion-grams"
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--app-ink)]"
                   >
-                    <Scale className="size-3.5 text-[#10B981]" />
+                    <Scale className="size-3.5 text-[#F97316]" />
                     Weight / Portion
                   </Label>
-                  {basePer100g && (
-                    <button
-                      type="button"
-                      onClick={() => setBasePer100g(null)}
-                      className="inline-flex items-center gap-1 rounded-full bg-[#10B981]/10 px-2 py-0.5 text-[10px] font-medium text-[#10B981] tabular-nums hover:bg-[#10B981]/20"
-                    >
-                      <span>
-                        Auto-scaling ({Math.round(basePer100g.kcal)} / 100{unit})
-                      </span>
-                      <X className="size-2.5" />
-                    </button>
-                  )}
-                </div>
 
-                <div className="flex items-center gap-1.5">
-                  <div className="relative w-24 shrink-0">
-                    <Input
-                      id="meal-grams"
-                      type="number"
-                      inputMode="decimal"
-                      min={0}
-                      max={5000}
-                      value={grams}
-                      onChange={(e) => handleGramsChange(e.target.value)}
-                      className="h-9 rounded-xl border-[#27272A] bg-[#09090B] pr-9 text-sm font-semibold text-[#FAFAFA] tabular-nums focus-visible:border-[#10B981]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setUnit((u) => (u === "g" ? "ml" : "g"))}
-                      aria-label="Toggle unit between grams and milliliters"
-                      className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-md border border-[#27272A] bg-[#18181B] px-1.5 py-0.5 text-[10px] font-semibold text-[#FAFAFA] hover:border-[#10B981]"
-                    >
-                      {unit}
-                    </button>
-                  </div>
-
-                  <div className="grid flex-1 grid-cols-4 gap-1">
-                    {QUICK_AMOUNTS.map((presetAmt) => {
-                      const active = Number(grams) === presetAmt;
-                      return (
-                        <button
-                          key={presetAmt}
-                          type="button"
-                          onClick={() => handleGramsChange(String(presetAmt))}
-                          className={`h-9 rounded-xl border text-[11px] font-semibold tabular-nums transition-colors ${
-                            active
-                              ? "border-[#10B981] bg-[#10B981]/15 text-[#10B981]"
-                              : "border-[#27272A] bg-[#09090B] text-[#A1A1AA] hover:text-[#FAFAFA]"
-                          }`}
-                        >
-                          {presetAmt}
-                          {unit}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              {/* Calculated Macro Preview Inputs */}
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="space-y-1">
-                  <Label
-                    htmlFor="meal-calories"
-                    className="flex items-center gap-1.5 text-xs font-medium text-[#A1A1AA]"
-                  >
-                    <span className="size-2 rounded-full bg-[#10B981]" />
-                    Calories (kcal)
-                  </Label>
-                  <Input
-                    id="meal-calories"
-                    type="number"
-                    inputMode="numeric"
-                    min={0}
-                    max={5000}
-                    placeholder="250"
-                    value={calories}
-                    onChange={(e) => setCalories(e.target.value)}
-                    className="h-9 rounded-xl border-[#27272A] bg-[#09090B] text-sm font-semibold text-[#FAFAFA] tabular-nums placeholder:font-normal placeholder:text-[#A1A1AA]/50 focus-visible:border-[#10B981]"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <Label
-                    htmlFor="meal-protein"
-                    className="flex items-center gap-1.5 text-xs font-medium text-[#A1A1AA]"
-                  >
-                    <span className="size-2 rounded-full bg-[#8B5CF6]" />
-                    Protein (g)
-                  </Label>
-                  <Input
-                    id="meal-protein"
-                    type="number"
-                    inputMode="numeric"
-                    min={0}
-                    max={300}
-                    placeholder="18"
-                    value={protein}
-                    onChange={(e) => setProtein(e.target.value)}
-                    className="h-9 rounded-xl border-[#27272A] bg-[#09090B] text-sm font-semibold text-[#FAFAFA] tabular-nums placeholder:font-normal placeholder:text-[#A1A1AA]/50 focus-visible:border-[#8B5CF6]"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <Label
-                    htmlFor="meal-carbs"
-                    className="text-xs font-medium text-[#A1A1AA]"
-                  >
-                    Carbs (g) <span className="opacity-60">· opt</span>
-                  </Label>
-                  <Input
-                    id="meal-carbs"
-                    type="number"
-                    inputMode="numeric"
-                    min={0}
-                    max={500}
-                    placeholder="30"
-                    value={carbs}
-                    onChange={(e) => setCarbs(e.target.value)}
-                    className="h-9 rounded-xl border-[#27272A] bg-[#09090B] text-sm text-[#FAFAFA] tabular-nums placeholder:text-[#A1A1AA]/50"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <Label
-                    htmlFor="meal-fat"
-                    className="text-xs font-medium text-[#A1A1AA]"
-                  >
-                    Fat (g) <span className="opacity-60">· opt</span>
-                  </Label>
-                  <Input
-                    id="meal-fat"
-                    type="number"
-                    inputMode="numeric"
-                    min={0}
-                    max={300}
-                    placeholder="8"
-                    value={fat}
-                    onChange={(e) => setFat(e.target.value)}
-                    className="h-9 rounded-xl border-[#27272A] bg-[#09090B] text-sm text-[#FAFAFA] tabular-nums placeholder:text-[#A1A1AA]/50"
-                  />
-                </div>
-              </div>
-
-              {/* Secondary Outline Button: + Add Ingredient to Meal */}
-              <Button
-                type="button"
-                variant="outline"
-                onClick={handleAddIngredientToMeal}
-                className="h-9 w-full rounded-xl border-[#27272A] bg-[#18181B] text-xs font-semibold text-[#FAFAFA] hover:border-[#10B981]/60 hover:bg-[#10B981]/10 hover:text-[#10B981]"
-              >
-                <Plus className="size-3.5 stroke-[2.5]" />
-                Add Ingredient to Meal
-              </Button>
-            </div>
-
-            {/* Staged Meal Ingredients Tray (#121215 card) */}
-            {hasStaged && (
-              <div className="overflow-hidden rounded-xl border border-[#27272A] bg-[#121215]">
-                <div className="flex items-center justify-between border-b border-[#27272A] px-3 py-2">
-                  <div className="flex items-center gap-1.5">
-                    <Layers className="size-3.5 text-[#10B981]" />
-                    <span className="text-xs font-semibold text-[#FAFAFA]">
-                      Meal Ingredients
-                    </span>
-                    <span className="rounded-full bg-[#27272A] px-1.5 py-0.5 text-[10px] font-semibold text-[#FAFAFA] tabular-nums">
-                      {stagedIngredients.length}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setStagedIngredients([])}
-                    className="text-[11px] font-medium text-[#A1A1AA] hover:text-red-400"
-                  >
-                    Clear
-                  </button>
-                </div>
-
-                <div className="divide-y divide-[#27272A]/80">
-                  {stagedIngredients.map((item) => (
-                    <div
-                      key={item.id}
-                      className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
-                    >
+                  <div className="inline-flex rounded-[10px] bg-[var(--app-surface-elevated)] p-0.5">
+                    {(["g", "ml"] as const).map((u) => (
                       <button
+                        key={u}
                         type="button"
-                        onClick={() => handleEditStagedIngredient(item)}
-                        title="Tap to edit ingredient"
-                        className="min-w-0 flex-1 text-left transition-colors hover:text-[#10B981]"
+                        onClick={() => setUnit(u)}
+                        className={`rounded-[8px] px-2.5 py-0.5 text-[11px] font-bold ${
+                          unit === u
+                            ? "bg-[#F97316] text-white"
+                            : "text-[var(--app-ink-muted)]"
+                        }`}
                       >
-                        <span className="font-semibold text-[#A1A1AA] tabular-nums">
-                          {item.amountLabel}
-                        </span>{" "}
-                        <span className="font-medium text-[#FAFAFA]">
-                          {item.name}
-                        </span>
+                        {u}
                       </button>
+                    ))}
+                  </div>
+                </div>
 
-                      <div className="flex shrink-0 items-center gap-2 tabular-nums">
-                        <span className="text-[11px] font-semibold text-[#10B981]">
-                          {item.calories} kcal
-                        </span>
-                        <span className="text-[#27272A]">·</span>
-                        <span className="text-[11px] font-medium text-[#8B5CF6]">
-                          {item.protein}g P
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveIngredient(item.id)}
-                          aria-label={`Remove ${item.name}`}
-                          className="ml-0.5 flex size-5 items-center justify-center rounded-md text-[#A1A1AA] transition-colors hover:bg-[#27272A] hover:text-red-400"
-                        >
-                          <X className="size-3.5" />
-                        </button>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="portion-grams"
+                    type="number"
+                    inputMode="decimal"
+                    min={0}
+                    placeholder="100"
+                    value={grams}
+                    onChange={(e) => handleGramsChange(e.target.value)}
+                    className="h-11 w-28 rounded-[14px] border-2 border-transparent bg-[var(--app-surface-elevated)] text-center text-sm font-bold text-[var(--app-ink)] tabular-nums focus-visible:border-[#F97316]"
+                  />
+                  <div className="flex flex-1 flex-wrap gap-1.5">
+                    {QUICK_AMOUNTS.map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => handleGramsChange(String(amt))}
+                        className="rounded-xl bg-[var(--app-surface-elevated)] px-2.5 py-2 text-[11px] font-bold text-[var(--app-ink)] transition-colors hover:bg-[#F97316] hover:text-white tabular-nums"
+                      >
+                        {amt}
+                        {unit}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Macro Inputs with Pulse Orange Fill Bars (inspired by Figma 33:1422) */}
+              <div className="space-y-3 rounded-[22px] border border-[var(--app-border)] bg-[var(--app-surface)] p-4">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <Label
+                      htmlFor="kcal-input"
+                      className="text-xs font-bold text-[var(--app-ink)]"
+                    >
+                      Calories (kcal)
+                    </Label>
+                    <Input
+                      id="kcal-input"
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      placeholder="0"
+                      value={calories}
+                      onChange={(e) => setCalories(e.target.value)}
+                      className="h-11 rounded-[14px] border-2 border-transparent bg-[var(--app-surface-elevated)] text-sm font-bold text-[#F97316] tabular-nums focus-visible:border-[#F97316]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label
+                      htmlFor="protein-input"
+                      className="text-xs font-bold text-[var(--app-ink)]"
+                    >
+                      Total Protein (g)
+                    </Label>
+                    <Input
+                      id="protein-input"
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      placeholder="0"
+                      value={protein}
+                      onChange={(e) => setProtein(e.target.value)}
+                      className="h-11 rounded-[14px] border-2 border-transparent bg-[var(--app-surface-elevated)] text-sm font-bold text-[#2563EB] tabular-nums focus-visible:border-[#2563EB]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label
+                      htmlFor="carbs-input"
+                      className="text-xs font-bold text-[var(--app-ink)]"
+                    >
+                      Total Carbs (g)
+                    </Label>
+                    <Input
+                      id="carbs-input"
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      placeholder="0"
+                      value={carbs}
+                      onChange={(e) => setCarbs(e.target.value)}
+                      className="h-11 rounded-[14px] border-2 border-transparent bg-[var(--app-surface-elevated)] text-sm font-bold text-[var(--app-ink)] tabular-nums focus-visible:border-[#F97316]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label
+                      htmlFor="fat-input"
+                      className="text-xs font-bold text-[var(--app-ink)]"
+                    >
+                      Total Fat (g)
+                    </Label>
+                    <Input
+                      id="fat-input"
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      placeholder="0"
+                      value={fat}
+                      onChange={(e) => setFat(e.target.value)}
+                      className="h-11 rounded-[14px] border-2 border-transparent bg-[var(--app-surface-elevated)] text-sm font-bold text-[var(--app-ink)] tabular-nums focus-visible:border-[#F97316]"
+                    />
+                  </div>
+                </div>
+
+                {/* Live Pulse Orange Share Bars matching Figma 33:1422 */}
+                <div className="space-y-2 pt-1">
+                  {[
+                    { label: "Protein", pct: proteinPctBar },
+                    { label: "Carbs", pct: carbsPctBar },
+                    { label: "Fat", pct: fatPctBar },
+                  ].map((bar) => (
+                    <div key={bar.label} className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--app-ink-muted)] tabular-nums">
+                        <span>{bar.label} share of daily target</span>
+                        <span>{bar.pct}%</span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--app-surface-elevated)]">
+                        <div
+                          className="h-full rounded-full bg-[#F97316] transition-all duration-300"
+                          style={{ width: `${bar.pct}%` }}
+                        />
                       </div>
                     </div>
                   ))}
                 </div>
 
-                {/* Combined Meal Totals Bar */}
-                <div className="flex items-center justify-between border-t border-[#27272A] bg-[#09090B]/70 px-3 py-2.5 text-xs tabular-nums">
-                  <span className="font-semibold text-[#A1A1AA]">
-                    Combined Totals
-                  </span>
-                  <div className="flex items-center gap-2.5 font-semibold">
-                    <span className="text-[#10B981]">
-                      {stagedTotals.calories} kcal
-                    </span>
-                    <span className="text-[#8B5CF6]">
-                      {stagedTotals.protein}g P
-                    </span>
-                    <span className="text-[11px] font-medium text-[#A1A1AA]">
-                      {stagedTotals.carbs}g C · {stagedTotals.fat}g F
-                    </span>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Meal Naming + Save to Frequent Meals */}
-            <div className="space-y-2.5 pt-0.5">
-              <div className="space-y-1.5">
-                <Label
-                  htmlFor="final-meal-name"
-                  className="text-xs font-medium text-[#A1A1AA]"
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleAddIngredientToMeal}
+                  className="h-10 w-full rounded-[14px] border-[var(--app-border)] bg-[var(--app-surface-elevated)] text-xs font-bold text-[var(--app-ink)] hover:bg-[#F97316] hover:text-white"
                 >
-                  Meal Name{" "}
-                  <span className="opacity-60">
-                    {hasStaged
-                      ? "· name for combined meal"
-                      : "· optional override"}
-                  </span>
-                </Label>
-                <Input
-                  id="final-meal-name"
-                  placeholder={
-                    hasStaged
-                      ? "e.g. Morning Breakfast"
-                      : "e.g. Morning Breakfast (optional)"
-                  }
-                  value={mealName}
-                  onChange={(e) => setMealName(e.target.value)}
-                  className="h-10 rounded-xl border-[#27272A] bg-[#09090B] text-sm text-[#FAFAFA] placeholder:text-[#A1A1AA]/60 focus-visible:border-[#10B981]"
-                />
+                  <Plus className="size-3.5" />
+                  Stage Ingredient to Multi-Item Plate
+                </Button>
               </div>
-
-              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[#27272A] bg-[#09090B]/70 px-3 py-2 transition-colors hover:border-[#3F3F46]">
-                <span className="flex items-center gap-2 text-xs font-medium text-[#FAFAFA]">
-                  <Bookmark
-                    className={`size-3.5 transition-colors ${
-                      saveToFrequent ? "text-[#10B981]" : "text-[#A1A1AA]"
-                    }`}
-                  />
-                  Save to Frequent Meals
-                </span>
-                <input
-                  type="checkbox"
-                  checked={saveToFrequent}
-                  onChange={(e) => setSaveToFrequent(e.target.checked)}
-                  className="size-4 cursor-pointer rounded border-[#27272A] bg-[#18181B] accent-[#10B981]"
-                />
-              </label>
             </div>
+          )}
 
-            {error && (
-              <p className="text-xs font-medium text-red-400" role="alert">
-                {error}
-              </p>
-            )}
+          {/* Save to Frequent Presets Checkbox */}
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-[16px] border border-[var(--app-border)] bg-[var(--app-surface)] px-3.5 py-2.5 text-xs font-semibold text-[var(--app-ink)]">
+            <input
+              type="checkbox"
+              checked={saveToFrequent}
+              onChange={(e) => setSaveToFrequent(e.target.checked)}
+              className="size-4 rounded accent-[#F97316]"
+            />
+            <Bookmark className="size-3.5 text-[#F97316]" />
+            Save as a frequent meal preset
+          </label>
 
-            {/* Primary Emerald Submit CTA */}
-            <Button
-              type="submit"
-              className="h-11 w-full rounded-xl bg-[#10B981] text-sm font-semibold text-[#09090B] hover:bg-[#10B981]/90 tabular-nums"
-            >
-              <Plus className="size-4 stroke-[2.5]" />
-              {hasStaged
-                ? `Log Meal to Today · ${stagedTotals.calories} kcal`
-                : "Log Meal to Today"}
-            </Button>
-          </form>
-        </CardContent>
-      </Card>
+          {error && (
+            <p className="rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs font-semibold text-red-500">
+              {error}
+            </p>
+          )}
 
-      {/* Frequent / 1-Tap Presets */}
-      <section className="space-y-2.5 pt-1">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5">
-            <Sparkles className="size-4 text-[#8B5CF6]" />
-            <h2 className="text-base font-semibold tracking-tight text-[#FAFAFA]">
+          {/* Primary CTA matching Figma 33:1422 */}
+          <button
+            type="submit"
+            className="flex h-14 w-full items-center justify-center gap-2.5 rounded-[20px] bg-[#111214] px-6 text-base font-semibold text-white transition-all hover:bg-[#1F2126] active:scale-[0.99] dark:bg-[#F97316] dark:hover:bg-[#EA580C]"
+          >
+            <span>Log Meal</span>
+            <ArrowRight className="size-5" />
+          </button>
+        </form>
+
+        {/* Saved Frequent Meals with Distinct Food Photos */}
+        {presets.length > 0 && (
+          <section className="space-y-2.5 pt-2">
+            <h2 className="text-sm font-bold text-[var(--app-ink)]">
               Frequent Meals
             </h2>
-          </div>
-          <span className="text-[11px] text-[#A1A1AA]">
-            Tap + to log instantly
-          </span>
-        </div>
-
-        <div className="space-y-2">
-          {presets.map((preset) => {
-            const justAdded = recentlyAddedPresetId === preset.id;
-            const itemCount = preset.ingredients?.length ?? 0;
-            return (
-              <Card key={preset.id} className="py-3">
-                <CardContent className="flex items-center justify-between gap-3">
-                  <button
-                    type="button"
-                    onClick={() => handleFillFromPreset(preset)}
-                    className="min-w-0 flex-1 text-left"
+            <div className="space-y-2">
+              {presets.map((preset) => {
+                const justAdded = recentlyAddedPresetId === preset.id;
+                const visual = resolveMealImage(preset.name, preset.category);
+                return (
+                  <div
+                    key={preset.id}
+                    className="flex items-center justify-between gap-3 rounded-[20px] border border-[var(--app-border)] bg-[var(--app-surface)] px-3.5 py-2.5"
                   >
-                    <div className="flex items-center gap-1.5">
-                      <p className="truncate text-sm font-medium text-[#FAFAFA]">
-                        {preset.name}
-                      </p>
-                      {preset.isCustom && (
-                        <span className="shrink-0 rounded-full bg-[#10B981]/15 px-1.5 py-0.5 text-[9px] font-semibold text-[#10B981]">
-                          Saved
-                        </span>
-                      )}
+                    <div className="flex min-w-0 items-center gap-3">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={visual.src}
+                        alt={visual.alt}
+                        className="size-11 shrink-0 rounded-[14px] bg-white object-cover shadow-xs"
+                      />
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-bold text-[var(--app-ink)]">
+                          {preset.name}
+                        </p>
+                        <p className="text-xs font-medium text-[var(--app-ink-muted)] tabular-nums">
+                          {preset.category} · {preset.calories} kcal ·{" "}
+                          {preset.protein}g P
+                        </p>
+                      </div>
                     </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs tabular-nums">
-                      <span className="rounded-md bg-[#27272A] px-1.5 py-0.5 text-[10px] font-medium text-[#A1A1AA]">
-                        {preset.category}
-                      </span>
-                      {itemCount > 0 && (
-                        <span className="text-[11px] text-[#A1A1AA]">
-                          {itemCount} items
-                        </span>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickPreset(preset)}
+                      className={`flex h-9 shrink-0 items-center gap-1 rounded-[12px] px-3 text-xs font-bold transition-colors ${
+                        justAdded
+                          ? "bg-[#22C55E] text-white"
+                          : "bg-[#111214] text-white hover:bg-[#F97316] dark:bg-white dark:text-[#111214]"
+                      }`}
+                    >
+                      {justAdded ? (
+                        <>
+                          <Check className="size-3.5" />
+                          Added
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="size-3.5" />
+                          Add
+                        </>
                       )}
-                      <span className="font-semibold text-[#10B981]">
-                        {preset.calories} kcal
-                      </span>
-                      <span className="font-medium text-[#8B5CF6]">
-                        {preset.protein}g P
-                      </span>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleQuickPreset(preset)}
-                    aria-label={`Quick add ${preset.name}`}
-                    className={`flex size-9 shrink-0 items-center justify-center rounded-xl border transition-all active:scale-95 ${
-                      justAdded
-                        ? "border-[#10B981] bg-[#10B981] text-[#09090B]"
-                        : "border-[#27272A] bg-[#09090B] text-[#10B981] hover:border-[#10B981]/60 hover:bg-[#10B981]/10"
-                    }`}
-                  >
-                    {justAdded ? (
-                      <Check className="size-4 stroke-[2.75]" />
-                    ) : (
-                      <Plus className="size-4 stroke-[2.5]" />
-                    )}
-                  </button>
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
-      </section>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+      </div>
     </div>
   );
 }

@@ -8,8 +8,8 @@ export default function manifest(): MetadataRoute.Manifest {
       "Mobile-first calorie, protein, and body-weight tracker with trend analytics.",
     start_url: "/",
     display: "standalone",
-    background_color: "#09090B",
-    theme_color: "#09090B",
+    background_color: "#111214",
+    theme_color: "#111214",
     orientation: "portrait",
     icons: [
       {
