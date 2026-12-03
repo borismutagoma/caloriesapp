@@ -117,7 +117,7 @@ export default function GoalsPage() {
     <div className="space-y-5">
       {/* Pulse Orange Profile Banner matching Figma 12:541 ("Makise Kurisu") */}
       <div className="relative">
-        <div className="h-28 rounded-b-[32px] bg-[#F97316] px-5 pt-5 text-white">
+        <div className="min-h-28 rounded-b-[32px] bg-[#F97316] px-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-10 text-white">
           <div className="flex items-center justify-between">
             <h1 className="text-lg font-bold tracking-tight text-white">
               Goals &amp; Profile

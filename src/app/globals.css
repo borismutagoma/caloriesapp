@@ -153,10 +153,13 @@ html.theme-midnight {
     @apply font-sans;
     background-color: var(--app-outer-bg);
     color: var(--app-ink);
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
   }
   body {
     background-color: var(--app-outer-bg);
     color: var(--app-ink);
+    overscroll-behavior-y: contain;
     @apply antialiased selection:bg-[#F97316]/25;
   }
 }

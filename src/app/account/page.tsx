@@ -75,7 +75,7 @@ export default function AccountPage() {
       {/* Curved Header matching Figma 14:555 ("Account Settings") */}
       <header
         style={{ backgroundColor: "var(--app-header-bg)" }}
-        className="rounded-b-[32px] px-5 pt-6 pb-6 text-white"
+        className="rounded-b-[32px] px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-6 text-white"
       >
         <h1 className="text-2xl font-bold tracking-tight text-white">
           Account Settings

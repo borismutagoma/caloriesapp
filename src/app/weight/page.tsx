@@ -99,7 +99,7 @@ export default function WeightPage() {
       {/* Curved Charcoal Header with 14D/21D + Kg/Lbs Controls */}
       <header
         style={{ backgroundColor: "var(--app-header-bg)" }}
-        className="rounded-b-[32px] px-5 pt-6 pb-6 text-white"
+        className="rounded-b-[32px] px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-6 text-white"
       >
         <div className="flex items-start justify-between gap-2">
           <div>

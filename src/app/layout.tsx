@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist_Mono, Work_Sans } from "next/font/google";
 import { AppShell } from "@/components/app-shell";
+import { ServiceWorkerRegistrar } from "@/components/sw-registrar";
 import { TrackerProvider } from "@/context/tracker-context";
 import "./globals.css";
 
@@ -19,6 +20,16 @@ export const metadata: Metadata = {
   title: "CaloriePulse — AI Nutrition & Weight Tracker",
   description:
     "Mobile-first calorie, protein, hydration, and weight tracker with AI meal building and trend analytics.",
+  icons: {
+    icon: [
+      { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+      { url: "/icon.svg", type: "image/svg+xml" },
+    ],
+    apple: [
+      { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+    ],
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
@@ -40,7 +51,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       className={`${workSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className={`${workSans.className} min-h-full bg-[var(--app-outer-bg)] text-[var(--app-ink)]`}>
+      <body
+        className={`${workSans.className} min-h-full bg-[var(--app-outer-bg)] text-[var(--app-ink)]`}
+      >
+        <ServiceWorkerRegistrar />
         <TrackerProvider>
           <div className="sandow-shell relative mx-auto min-h-screen max-w-md border-x border-[var(--app-border)] shadow-[0_12px_48px_rgba(17,18,20,0.12)]">
             <AppShell>{children}</AppShell>

@@ -113,7 +113,7 @@ export default function TodayPage() {
       {/* Curved Hero Header matching Figma 46:1935 */}
       <header
         style={{ backgroundColor: "var(--app-header-bg)" }}
-        className="rounded-b-[32px] px-5 pt-6 pb-6 text-white"
+        className="rounded-b-[32px] px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-6 text-white"
       >
         <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">

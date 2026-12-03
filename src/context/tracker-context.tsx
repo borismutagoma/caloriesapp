@@ -16,6 +16,7 @@ import {
   EMPTY_USER_PROFILE,
 } from "@/lib/mock-data";
 import { THEME_CSS_VARS } from "@/lib/media-catalog";
+import { resolveStatusBarColor } from "@/lib/pwa-utils";
 import {
   clampHydrationMl,
   resolveLatestWeightKg,
@@ -865,6 +866,13 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
     const vars = THEME_CSS_VARS[theme];
     for (const [key, value] of Object.entries(vars)) {
       root.style.setProperty(key, value);
+    }
+    // Sync Android / Samsung S24 status bar color dynamically with active theme
+    const metaTheme = document.querySelector<HTMLMetaElement>(
+      'meta[name="theme-color"]'
+    );
+    if (metaTheme) {
+      metaTheme.content = resolveStatusBarColor(theme);
     }
   }, [theme]);
 
