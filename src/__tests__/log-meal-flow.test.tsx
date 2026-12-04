@@ -68,9 +68,18 @@ describe("LogView + FoodAddedModal + TodayPage — Meal Logging & Celebration", 
       (screen.getByLabelText(/Weight \/ Portion/i) as HTMLInputElement).value
     ).toBe("");
 
-    // Switch to AI Scan tab and back to Manual
+    // Switch to AI Scan tab and verify theme-aware cards (no hardcoded bg-white)
     fireEvent.click(screen.getByRole("tab", { name: /AI Scan/i }));
-    expect(screen.getByText("Quick Describe Meal")).toBeInTheDocument();
+    const quickDescribeCard = screen
+      .getByText("Quick Describe Meal")
+      .closest('[data-slot="card"]');
+    const scanCard = screen
+      .getByText("Scan Label or Food Photo")
+      .closest('[data-slot="card"]');
+    expect(quickDescribeCard?.className).toContain(
+      "bg-[var(--app-surface-elevated)]"
+    );
+    expect(scanCard?.className).toContain("bg-[var(--app-surface-elevated)]");
     fireEvent.click(screen.getByRole("tab", { name: /Manual/i }));
 
     // Log a Dinner meal
@@ -93,9 +102,11 @@ describe("LogView + FoodAddedModal + TodayPage — Meal Logging & Celebration", 
 
     fireEvent.click(screen.getByRole("button", { name: /Log Meal/i }));
 
-    // Animated Food Added! celebration dialog pops up with food backdrop
-    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    // Animated Food Added! celebration dialog pops up with theme-aware card & food backdrop
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toBeInTheDocument();
     expect(screen.getByText("Food Added!")).toBeInTheDocument();
+    expect(dialog.innerHTML).toContain("bg-[var(--app-surface-elevated)]");
     expect(
       screen.getByText("You have successfully added a meal to your diet schedule")
     ).toBeInTheDocument();

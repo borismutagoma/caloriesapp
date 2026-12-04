@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
-import { GoogleGenAI, Type } from "@google/genai";
+import { Type } from "@google/genai";
+import {
+  classifyGeminiError,
+  generateGeminiJson,
+  type ClassifiedGeminiError,
+} from "@/lib/gemini-client";
 import type { PrimaryGoal } from "@/lib/types";
 
 const GUIDED_PROMPT = `You are an expert sports nutritionist and evidence-based calorie & macro coach.
@@ -171,10 +176,20 @@ Structured user profile:
       );
     }
 
-    const ai = new GoogleGenAI({ apiKey });
-
-    const response = await ai.models.generateContent({
-      model: "gemini-3.5-flash-lite",
+    const { data: parsed } = await generateGeminiJson<{
+      status?: string;
+      follow_up_question?: unknown;
+      missing_fields?: unknown;
+      extracted_profile?: Record<string, unknown>;
+      daily_calories?: unknown;
+      protein_g?: unknown;
+      carbs_g?: unknown;
+      fat_g?: unknown;
+      estimated_weekly_change_kg?: unknown;
+      meal_split_advice?: unknown;
+      ai_rationale?: unknown;
+    }>({
+      apiKey,
       contents: [
         {
           role: "user",
@@ -224,28 +239,6 @@ Structured user profile:
         },
       },
     });
-
-    const rawText = response.text?.trim();
-    if (!rawText) {
-      return NextResponse.json(
-        { error: "Gemini returned an empty response. Please try again." },
-        { status: 502 }
-      );
-    }
-
-    const parsed = JSON.parse(rawText) as {
-      status?: string;
-      follow_up_question?: unknown;
-      missing_fields?: unknown;
-      extracted_profile?: Record<string, unknown>;
-      daily_calories?: unknown;
-      protein_g?: unknown;
-      carbs_g?: unknown;
-      fat_g?: unknown;
-      estimated_weekly_change_kg?: unknown;
-      meal_split_advice?: unknown;
-      ai_rationale?: unknown;
-    };
 
     // Conversational follow-up branch when critical details are missing
     if (isConversational && parsed.status === "needs_info") {
@@ -352,12 +345,13 @@ Structured user profile:
     });
   } catch (err) {
     console.error("Error calculating AI goals:", err);
+    const classified =
+      err && typeof err === "object" && "status" in err && "message" in err
+        ? (err as ClassifiedGeminiError)
+        : classifyGeminiError(err);
     return NextResponse.json(
-      {
-        error:
-          "Could not calculate your plan right now. Check your GEMINI_API_KEY or try again.",
-      },
-      { status: 500 }
+      { error: classified.message },
+      { status: classified.status }
     );
   }
 }

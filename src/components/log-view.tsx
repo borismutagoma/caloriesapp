@@ -70,6 +70,48 @@ interface ParseMealResponse {
   error?: string;
 }
 
+async function compressImageForUpload(file: File): Promise<File> {
+  // Small images (< 600 KB) don't need compression
+  if (file.size <= 600 * 1024 || typeof window === "undefined") return file;
+
+  try {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("Image decode failed"));
+        el.src = objectUrl;
+      });
+
+      const maxEdge = 1280;
+      const scale = Math.min(1, maxEdge / Math.max(img.width, img.height));
+      const width = Math.max(1, Math.round(img.width * scale));
+      const height = Math.max(1, Math.round(img.height * scale));
+
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return file;
+
+      ctx.drawImage(img, 0, 0, width, height);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/jpeg", 0.82)
+      );
+      if (!blob || blob.size >= file.size) return file;
+
+      return new File([blob], file.name.replace(/\.[^.]+$/, ".jpg"), {
+        type: "image/jpeg",
+      });
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  } catch {
+    return file;
+  }
+}
+
 export function LogView() {
   const searchParams = useSearchParams();
   const { addMeal, addPreset, presets, totals, goals } = useTracker();
@@ -386,17 +428,23 @@ export function LogView() {
     setSearchOpen(false);
 
     try {
+      const uploadFile = await compressImageForUpload(file);
       const formData = new FormData();
-      formData.append("image", file);
+      formData.append("image", uploadFile);
 
       const res = await fetch("/api/analyze-food", {
         method: "POST",
         body: formData,
       });
 
-      const data = (await res.json()) as AnalyzeFoodResponse;
+      const data = (await res.json().catch(() => ({}))) as Partial<AnalyzeFoodResponse>;
       if (!res.ok) {
-        throw new Error(data.error || "Failed to analyze food photo.");
+        throw new Error(
+          data.error ||
+            (res.status === 413
+              ? "Photo was too large to upload — please try another angle or smaller image."
+              : "Failed to analyze food photo.")
+        );
       }
 
       const per100g: Per100gMacros = {
@@ -676,18 +724,18 @@ export function LogView() {
         {activeTab === "ai-scan" && (
           <div className="space-y-3.5">
             {/* AI Natural Language Describe */}
-            <Card className="bg-white py-4 shadow-[0_6px_24px_rgba(17,18,20,0.05)]">
+            <Card className="bg-[var(--app-surface-elevated)] py-4 shadow-[0_6px_24px_rgba(17,18,20,0.06)]">
               <CardContent className="space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <span className="flex size-8 items-center justify-center rounded-xl bg-[#FFF7ED] text-[#F97316]">
+                    <span className="flex size-8 items-center justify-center rounded-xl bg-[#F97316]/15 text-[#F97316]">
                       <Wand2 className="size-4" />
                     </span>
                     <div>
-                      <h2 className="text-sm font-bold text-[#111214]">
+                      <h2 className="text-sm font-bold text-[var(--app-ink)]">
                         Quick Describe Meal
                       </h2>
-                      <p className="text-[11px] text-[#676C75]">
+                      <p className="text-[11px] text-[var(--app-ink-muted)]">
                         Type naturally — AI splits every ingredient &amp; macro
                       </p>
                     </div>
@@ -707,7 +755,7 @@ export function LogView() {
                         void handleParseNaturalMeal();
                       }
                     }}
-                    className="h-12 flex-1 rounded-[16px] border-2 border-transparent bg-[#F3F3F4] text-sm font-medium text-[#111214] placeholder:text-[#676C75] focus-visible:border-[#F97316] focus-visible:bg-white focus-visible:ring-4 focus-visible:ring-[#F97316]/15"
+                    className="h-12 flex-1 rounded-[16px] border-2 border-transparent bg-[var(--app-surface)] text-sm font-medium text-[var(--app-ink)] placeholder:text-[var(--app-ink-muted)] focus-visible:border-[#F97316] focus-visible:bg-[var(--app-surface-elevated)] focus-visible:ring-4 focus-visible:ring-[#F97316]/15"
                   />
                   <Button
                     type="button"
@@ -724,12 +772,12 @@ export function LogView() {
                 </div>
 
                 {parseError && (
-                  <p className="rounded-xl bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                  <p className="rounded-xl border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs font-medium text-red-500">
                     {parseError}
                   </p>
                 )}
                 {parseNote && (
-                  <p className="rounded-xl bg-[#F0FDF4] px-3 py-2 text-xs font-medium text-[#15803D]">
+                  <p className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
                     {parseNote}
                   </p>
                 )}
@@ -737,17 +785,17 @@ export function LogView() {
             </Card>
 
             {/* Camera / Nutrition Label AI Scanner */}
-            <Card className="bg-white py-4 shadow-[0_6px_24px_rgba(17,18,20,0.05)]">
+            <Card className="bg-[var(--app-surface-elevated)] py-4 shadow-[0_6px_24px_rgba(17,18,20,0.06)]">
               <CardContent className="space-y-3">
                 <div className="flex items-center gap-2">
-                  <span className="flex size-8 items-center justify-center rounded-xl bg-[#DBEAFE] text-[#2563EB]">
+                  <span className="flex size-8 items-center justify-center rounded-xl bg-[#2563EB]/15 text-[#2563EB] dark:text-[#60A5FA]">
                     <Camera className="size-4" />
                   </span>
                   <div>
-                    <h2 className="text-sm font-bold text-[#111214]">
+                    <h2 className="text-sm font-bold text-[var(--app-ink)]">
                       Scan Label or Food Photo
                     </h2>
-                    <p className="text-[11px] text-[#676C75]">
+                    <p className="text-[11px] text-[var(--app-ink-muted)]">
                       Snap a nutrition label or plate for instant macro
                       estimates
                     </p>
@@ -767,7 +815,7 @@ export function LogView() {
                   type="button"
                   disabled={isScanning}
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex h-13 w-full items-center justify-center gap-2 rounded-[18px] bg-[#111214] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#27292E] disabled:opacity-50"
+                  className="flex h-13 w-full items-center justify-center gap-2 rounded-[18px] bg-[#111214] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#27292E] disabled:opacity-50 dark:bg-[#F97316] dark:hover:bg-[#EA580C]"
                 >
                   {isScanning ? (
                     <>
@@ -776,14 +824,14 @@ export function LogView() {
                     </>
                   ) : (
                     <>
-                      <Camera className="size-4 text-[#F97316]" />
+                      <Camera className="size-4 text-[#F97316] dark:text-white" />
                       Take Photo or Upload Label
                     </>
                   )}
                 </button>
 
                 {scanError && (
-                  <p className="rounded-xl bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                  <p className="rounded-xl border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs font-medium text-red-500">
                     {scanError}
                   </p>
                 )}
@@ -837,10 +885,10 @@ export function LogView() {
 
           {/* Staged Ingredients List (Multi-Ingredient Builder) */}
           {stagedIngredients.length > 0 && (
-            <Card className="bg-white py-3.5 shadow-[0_6px_24px_rgba(17,18,20,0.05)]">
+            <Card className="bg-[var(--app-surface-elevated)] py-3.5 shadow-[0_6px_24px_rgba(17,18,20,0.06)]">
               <CardContent className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#111214]">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--app-ink)]">
                     <Layers className="size-3.5 text-[#F97316]" />
                     Meal Plate ({stagedIngredients.length} items)
                   </span>
@@ -853,20 +901,20 @@ export function LogView() {
                   {stagedIngredients.map((item) => (
                     <div
                       key={item.id}
-                      className="flex items-center justify-between gap-2 rounded-2xl bg-[#F3F3F4] px-3 py-2 text-xs"
+                      className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs"
                     >
                       <button
                         type="button"
                         onClick={() => handleEditStagedIngredient(item)}
                         className="min-w-0 flex-1 text-left"
                       >
-                        <p className="truncate font-semibold text-[#111214]">
+                        <p className="truncate font-semibold text-[var(--app-ink)]">
                           {item.name}{" "}
-                          <span className="font-normal text-[#676C75]">
+                          <span className="font-normal text-[var(--app-ink-muted)]">
                             ({item.amountLabel})
                           </span>
                         </p>
-                        <p className="text-[11px] text-[#676C75] tabular-nums">
+                        <p className="text-[11px] text-[var(--app-ink-muted)] tabular-nums">
                           {item.calories} kcal · {item.protein}g P ·{" "}
                           {item.carbs}g C · {item.fat}g F
                         </p>
@@ -875,7 +923,7 @@ export function LogView() {
                         type="button"
                         onClick={() => handleRemoveIngredient(item.id)}
                         aria-label={`Remove ${item.name}`}
-                        className="flex size-7 items-center justify-center rounded-lg bg-white text-[#676C75] hover:text-red-600"
+                        className="flex size-7 items-center justify-center rounded-lg bg-[var(--app-surface-elevated)] text-[var(--app-ink-muted)] transition-colors hover:bg-red-500/15 hover:text-red-500"
                       >
                         <X className="size-3.5" />
                       </button>

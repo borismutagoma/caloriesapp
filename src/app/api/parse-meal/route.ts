@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
-import { GoogleGenAI, Type } from "@google/genai";
+import { Type } from "@google/genai";
+import {
+  classifyGeminiError,
+  generateGeminiJson,
+  type ClassifiedGeminiError,
+} from "@/lib/gemini-client";
 
 const PARSE_MEAL_PROMPT = `You are a nutrition parser for a calorie tracking app.
 Convert the user's free-text meal description (in any language, including French/English) into a structured list of individual ingredients with realistic gram weights and accurate nutrition totals for each portion.
@@ -49,10 +54,11 @@ export async function POST(request: Request) {
       );
     }
 
-    const ai = new GoogleGenAI({ apiKey });
-
-    const response = await ai.models.generateContent({
-      model: "gemini-3.5-flash-lite",
+    const { data: parsed } = await generateGeminiJson<{
+      suggested_meal_name?: unknown;
+      items?: Array<Record<string, unknown>>;
+    }>({
+      apiKey,
       contents: [
         {
           role: "user",
@@ -98,19 +104,6 @@ export async function POST(request: Request) {
         },
       },
     });
-
-    const rawText = response.text?.trim();
-    if (!rawText) {
-      return NextResponse.json(
-        { error: "Gemini returned an empty response. Please try again." },
-        { status: 502 }
-      );
-    }
-
-    const parsed = JSON.parse(rawText) as {
-      suggested_meal_name?: unknown;
-      items?: Array<Record<string, unknown>>;
-    };
 
     const sanitizeInt = (val: unknown) => {
       const n = Number(val);
@@ -161,12 +154,13 @@ export async function POST(request: Request) {
     });
   } catch (err) {
     console.error("Error parsing natural-language meal:", err);
+    const classified =
+      err && typeof err === "object" && "status" in err && "message" in err
+        ? (err as ClassifiedGeminiError)
+        : classifyGeminiError(err);
     return NextResponse.json(
-      {
-        error:
-          "Could not parse meal description. Check your GEMINI_API_KEY or try again.",
-      },
-      { status: 500 }
+      { error: classified.message },
+      { status: classified.status }
     );
   }
 }

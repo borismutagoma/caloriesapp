@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
-import { GoogleGenAI, Type } from "@google/genai";
+import { Type } from "@google/genai";
+import {
+  classifyGeminiError,
+  generateGeminiJson,
+  type ClassifiedGeminiError,
+} from "@/lib/gemini-client";
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -59,10 +64,18 @@ export async function POST(request: Request) {
     const arrayBuffer = await file.arrayBuffer();
     const base64Data = Buffer.from(arrayBuffer).toString("base64");
 
-    const ai = new GoogleGenAI({ apiKey });
-
-    const response = await ai.models.generateContent({
-      model: "gemini-3.5-flash-lite",
+    const { data: parsed } = await generateGeminiJson<
+      Partial<{
+        name: string;
+        estimated_grams: number;
+        kcal_per_100g: number;
+        protein_per_100g: number;
+        carbs_per_100g: number;
+        fat_per_100g: number;
+        ai_note: string;
+      }>
+    >({
+      apiKey,
       contents: [
         {
           role: "user",
@@ -105,24 +118,6 @@ export async function POST(request: Request) {
       },
     });
 
-    const rawText = response.text?.trim();
-    if (!rawText) {
-      return NextResponse.json(
-        { error: "Gemini returned an empty response. Try a clearer photo." },
-        { status: 502 }
-      );
-    }
-
-    const parsed = JSON.parse(rawText) as Partial<{
-      name: string;
-      estimated_grams: number;
-      kcal_per_100g: number;
-      protein_per_100g: number;
-      carbs_per_100g: number;
-      fat_per_100g: number;
-      ai_note: string;
-    }>;
-
     const sanitize = (val: unknown, fallback = 0) => {
       const n = Number(val);
       return Number.isFinite(n) && n >= 0 ? Number(n.toFixed(1)) : fallback;
@@ -147,12 +142,13 @@ export async function POST(request: Request) {
     });
   } catch (err) {
     console.error("Error analyzing food image:", err);
+    const classified =
+      err && typeof err === "object" && "status" in err && "message" in err
+        ? (err as ClassifiedGeminiError)
+        : classifyGeminiError(err);
     return NextResponse.json(
-      {
-        error:
-          "Could not analyze the image. Check your GEMINI_API_KEY or try another photo.",
-      },
-      { status: 500 }
+      { error: classified.message },
+      { status: classified.status }
     );
   }
 }
