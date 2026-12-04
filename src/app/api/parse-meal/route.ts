@@ -37,8 +37,12 @@ export async function POST(request: Request) {
 
     const body = (await request.json().catch(() => null)) as {
       text?: unknown;
+      locale?: unknown;
+      context?: unknown;
     } | null;
     const text = typeof body?.text === "string" ? body.text.trim() : "";
+    const locale = body?.locale === "fr" ? "fr" : "en";
+    const isRestaurant = body?.context === "restaurant";
 
     if (!text) {
       return NextResponse.json(
@@ -64,7 +68,11 @@ export async function POST(request: Request) {
           role: "user",
           parts: [
             {
-              text: `${PARSE_MEAL_PROMPT}\n\nMeal description: "${text}"`,
+              text: `${PARSE_MEAL_PROMPT}
+${locale === "fr" ? "Respond with ingredient names, portion_label, and suggested_meal_name in natural French." : "Respond in clear English."}
+${isRestaurant ? "Note: This is a European restaurant/bistro/fast-food dish — use realistic EU restaurant portion sizes and nutritional values." : ""}
+
+Meal description: "${text}"`,
             },
           ],
         },

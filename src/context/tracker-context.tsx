@@ -12,13 +12,16 @@ import React, {
 import type { User } from "@supabase/supabase-js";
 import {
   DEFAULT_HYDRATION_GOAL_ML,
+  DEFAULT_REMINDERS_CONFIG,
   DEFAULT_USER_PREFS,
   type UserPrefs,
   buildAuthMetadataPrefs,
   clampHydrationGoalMl,
   mergeSyncedPrefs,
+  sanitizeReminders,
   sanitizeUserPrefs,
 } from "@/lib/account-prefs";
+import { detectBrowserLocale } from "@/lib/i18n";
 import {
   computeWeightSeries,
   EMPTY_GOALS,
@@ -35,12 +38,14 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import type {
   AiGoalRecommendation,
+  AppLocale,
   AppTheme,
   AuthUserInfo,
   MealCategory,
   MealEntry,
   MealIngredient,
   MealPreset,
+  MealRemindersConfig,
   PrimaryGoal,
   UserGoals,
   UserProfile,
@@ -108,17 +113,36 @@ interface TrackerContextValue {
   hydrationGoalMl: number;
   weightUnit: WeightUnit;
   theme: AppTheme;
+  locale: AppLocale;
+  reminders: MealRemindersConfig;
   customAvatarUrl: string | null;
   effectiveAvatarUrl: string | null;
   addHydration: (deltaMl: number) => void;
   updateHydrationGoal: (goalMl: number) => void;
   setWeightUnit: (unit: WeightUnit) => void;
   setTheme: (next: AppTheme) => void;
+  setLocale: (next: AppLocale) => void;
+  updateReminders: (next: MealRemindersConfig) => void;
   setCustomAvatar: (url: string | null) => void;
   addMeal: (meal: AddMealInput) => void;
+  updateMeal: (
+    id: string,
+    patch: Partial<
+      Pick<
+        MealEntry,
+        "name" | "category" | "calories" | "protein" | "carbs" | "fat" | "ingredients"
+      >
+    >
+  ) => void;
   deleteMeal: (id: string) => void;
   addPreset: (preset: AddPresetInput) => void;
   logWeight: (weightKg: number, date?: string) => void;
+  updateWeight: (
+    originalDate: string,
+    nextWeightKg: number,
+    nextDate?: string
+  ) => void;
+  deleteWeight: (date: string) => void;
   updateGoals: (nextGoals: UserGoals) => void;
   updateUserProfile: (patch: Partial<UserProfile>) => void;
   setAiRecommendation: (rec: AiGoalRecommendation | null) => void;
@@ -399,6 +423,10 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
   );
   const [weightUnit, setWeightUnitState] = useState<WeightUnit>("kg");
   const [theme, setThemeState] = useState<AppTheme>("light");
+  const [locale, setLocaleState] = useState<AppLocale>("en");
+  const [reminders, setRemindersState] = useState<MealRemindersConfig>(
+    DEFAULT_REMINDERS_CONFIG
+  );
   const [customAvatarUrl, setCustomAvatarState] = useState<string | null>(null);
 
   const hasHydratedRef = useRef(false);
@@ -421,6 +449,8 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
       setHydrationGoalMl(sanitized.hydrationGoalMl);
       setThemeState(sanitized.theme);
       setCustomAvatarState(sanitized.customAvatarUrl);
+      setLocaleState(sanitized.locale ?? detectBrowserLocale());
+      setRemindersState(sanitized.reminders ?? DEFAULT_REMINDERS_CONFIG);
       writeUserPrefs(scopeKey, sanitized);
     },
     []
@@ -959,6 +989,80 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
     }
   }, [theme]);
 
+  // Sync active regional language to <html lang="...">
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  // Lightweight local notification reminder scheduler when reminders are enabled
+  const mealsRef = useRef<MealEntry[]>([]);
+  mealsRef.current = meals;
+
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      !reminders.enabled ||
+      typeof Notification === "undefined" ||
+      Notification.permission !== "granted"
+    ) {
+      return;
+    }
+
+    const checkReminders = () => {
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, "0");
+      const mm = String(now.getMinutes()).padStart(2, "0");
+      const currentHHMM = `${hh}:${mm}`;
+      const todayIso = getTodayIsoDate();
+
+      for (const slot of reminders.slots) {
+        if (!slot.enabled || slot.time !== currentHHMM) continue;
+        const alreadyLogged = mealsRef.current.some(
+          (m) => m.category === slot.category
+        );
+        if (alreadyLogged) continue;
+
+        const sentKey = `caloriepulse_rem_sent_${todayIso}_${slot.category}`;
+        try {
+          if (window.sessionStorage.getItem(sentKey)) continue;
+          window.sessionStorage.setItem(sentKey, "1");
+        } catch {
+          // ignore
+        }
+
+        const isFr = locale === "fr";
+        const title = isFr
+          ? `Heure du repas · ${slot.category}`
+          : `Meal Reminder · ${slot.category}`;
+        const body = isFr
+          ? "N'oubliez pas d'enregistrer votre repas dans CaloriePulse !"
+          : "Time to eat! Tap to scan or log your meal in CaloriePulse.";
+
+        if ("serviceWorker" in navigator) {
+          void navigator.serviceWorker.ready
+            .then((reg) =>
+              reg.showNotification(title, {
+                body,
+                icon: "/icons/icon-192.png",
+                badge: "/icons/icon-192.png",
+                tag: `meal-reminder-${slot.category}`,
+                data: { url: "/log" },
+              })
+            )
+            .catch(() => {
+              new Notification(title, { body, icon: "/icons/icon-192.png" });
+            });
+        } else {
+          new Notification(title, { body, icon: "/icons/icon-192.png" });
+        }
+      }
+    };
+
+    const interval = window.setInterval(checkReminders, 30000);
+    return () => window.clearInterval(interval);
+  }, [locale, reminders]);
+
   const updateUserPrefs = useCallback(
     (patch: Partial<UserPrefs>) => {
       const user = authUserRef.current;
@@ -985,6 +1089,15 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
 
   const setTheme = (nextTheme: AppTheme) => {
     updateUserPrefs({ theme: nextTheme });
+  };
+
+  const setLocale = (nextLocale: AppLocale) => {
+    updateUserPrefs({ locale: nextLocale });
+  };
+
+  const updateReminders = (nextReminders: MealRemindersConfig) => {
+    const clean = sanitizeReminders(nextReminders) ?? DEFAULT_REMINDERS_CONFIG;
+    updateUserPrefs({ reminders: clean });
   };
 
   const setCustomAvatar = (url: string | null) => {
@@ -1031,6 +1144,73 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
         })
         .then(({ error }) => {
           if (error) console.error("Supabase addMeal error:", error.message);
+        });
+    }
+  };
+
+  const updateMeal = (
+    id: string,
+    patch: Partial<
+      Pick<
+        MealEntry,
+        "name" | "category" | "calories" | "protein" | "carbs" | "fat" | "ingredients"
+      >
+    >
+  ) => {
+    let updatedEntry: MealEntry | null = null;
+    setMeals((prev) =>
+      prev.map((meal) => {
+        if (meal.id !== id) return meal;
+        updatedEntry = {
+          ...meal,
+          name: patch.name !== undefined ? patch.name.trim() || meal.name : meal.name,
+          category: patch.category ?? meal.category,
+          calories:
+            patch.calories !== undefined
+              ? Math.max(0, Math.round(patch.calories))
+              : meal.calories,
+          protein:
+            patch.protein !== undefined
+              ? Math.max(0, Math.round(patch.protein))
+              : meal.protein,
+          carbs:
+            patch.carbs !== undefined
+              ? Math.max(0, Math.round(patch.carbs))
+              : meal.carbs,
+          fat:
+            patch.fat !== undefined
+              ? Math.max(0, Math.round(patch.fat))
+              : meal.fat,
+          ingredients:
+            patch.ingredients !== undefined
+              ? patch.ingredients.length > 0
+                ? patch.ingredients
+                : undefined
+              : meal.ingredients,
+        };
+        return updatedEntry;
+      })
+    );
+
+    const user = authUserRef.current;
+    const supabase = getSupabaseBrowserClient();
+    if (user && supabase && updatedEntry) {
+      const entryToSync: MealEntry = updatedEntry;
+      void supabase
+        .from("meal_logs")
+        .update({
+          name: entryToSync.name,
+          meal_type: entryToSync.category,
+          calories: entryToSync.calories,
+          protein: entryToSync.protein,
+          carbs: entryToSync.carbs,
+          fat: entryToSync.fat,
+          ingredients_json: entryToSync.ingredients ?? null,
+        })
+        .eq("id", id)
+        .eq("user_id", user.id)
+        .then(({ error }) => {
+          if (error) console.error("Supabase updateMeal error:", error.message);
         });
     }
   };
@@ -1149,6 +1329,106 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
             }
           });
       }
+    }
+  };
+
+  const syncProfileLatestWeight = (nextWeights: WeightEntry[]) => {
+    const latestKg = resolveLatestWeightKg(
+      nextWeights,
+      userProfileRef.current.currentWeightKg
+    );
+    if (latestKg > 0 && latestKg !== userProfileRef.current.currentWeightKg) {
+      const nextProfile: UserProfile = {
+        ...userProfileRef.current,
+        currentWeightKg: latestKg,
+      };
+      userProfileRef.current = nextProfile;
+      setUserProfile(nextProfile);
+
+      if (aiRecRef.current) {
+        const nextRec: AiGoalRecommendation = {
+          ...aiRecRef.current,
+          extracted_profile: {
+            ...aiRecRef.current.extracted_profile,
+            currentWeightKg: latestKg,
+          },
+        };
+        aiRecRef.current = nextRec;
+        setAiRecommendation(nextRec);
+      }
+
+      const user = authUserRef.current;
+      const supabase = getSupabaseBrowserClient();
+      if (user && supabase) {
+        void supabase
+          .from("profiles")
+          .update({ current_weight_kg: latestKg })
+          .eq("id", user.id);
+      }
+    }
+  };
+
+  const updateWeight = (
+    originalDate: string,
+    nextWeightKg: number,
+    nextDate?: string
+  ) => {
+    const targetDate = nextDate && nextDate.trim() ? nextDate.trim() : originalDate;
+    const rounded = Number(nextWeightKg.toFixed(1));
+    const filtered = weightsRef.current.filter((w) => w.date !== originalDate);
+    const nextWeights = upsertWeightEntry(filtered, {
+      id: `w-${targetDate}`,
+      date: targetDate,
+      label: formatDateLabel(targetDate),
+      weightKg: rounded,
+    });
+    weightsRef.current = nextWeights;
+    setWeights(nextWeights);
+    syncProfileLatestWeight(nextWeights);
+
+    const user = authUserRef.current;
+    const supabase = getSupabaseBrowserClient();
+    if (user && supabase) {
+      if (targetDate !== originalDate) {
+        void supabase
+          .from("weight_logs")
+          .delete()
+          .eq("user_id", user.id)
+          .eq("date", originalDate);
+      }
+      void supabase
+        .from("weight_logs")
+        .upsert(
+          {
+            user_id: user.id,
+            date: targetDate,
+            weight_kg: rounded,
+          },
+          { onConflict: "user_id,date" }
+        )
+        .then(({ error }) => {
+          if (error) console.error("Supabase updateWeight error:", error.message);
+        });
+    }
+  };
+
+  const deleteWeight = (date: string) => {
+    const nextWeights = weightsRef.current.filter((w) => w.date !== date);
+    weightsRef.current = nextWeights;
+    setWeights(nextWeights);
+    syncProfileLatestWeight(nextWeights);
+
+    const user = authUserRef.current;
+    const supabase = getSupabaseBrowserClient();
+    if (user && supabase) {
+      void supabase
+        .from("weight_logs")
+        .delete()
+        .eq("user_id", user.id)
+        .eq("date", date)
+        .then(({ error }) => {
+          if (error) console.error("Supabase deleteWeight error:", error.message);
+        });
     }
   };
 
@@ -1384,17 +1664,24 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
         hydrationGoalMl,
         weightUnit,
         theme,
+        locale,
+        reminders,
         customAvatarUrl,
         effectiveAvatarUrl,
         addHydration,
         updateHydrationGoal,
         setWeightUnit,
         setTheme,
+        setLocale,
+        updateReminders,
         setCustomAvatar,
         addMeal,
+        updateMeal,
         deleteMeal,
         addPreset,
         logWeight,
+        updateWeight,
+        deleteWeight,
         updateGoals,
         updateUserProfile,
         setAiRecommendation,

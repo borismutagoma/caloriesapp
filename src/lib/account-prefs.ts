@@ -1,12 +1,29 @@
-import type { AppTheme, WeightUnit } from "@/lib/types";
+import type {
+  AppLocale,
+  AppTheme,
+  MealRemindersConfig,
+  WeightUnit,
+} from "@/lib/types";
 
 export const DEFAULT_HYDRATION_GOAL_ML = 2000;
+
+export const DEFAULT_REMINDERS_CONFIG: MealRemindersConfig = {
+  enabled: false,
+  slots: [
+    { category: "Breakfast", enabled: true, time: "08:00" },
+    { category: "Lunch", enabled: true, time: "12:30" },
+    { category: "Dinner", enabled: true, time: "19:30" },
+    { category: "Snack", enabled: false, time: "16:00" },
+  ],
+};
 
 export interface UserPrefs {
   weightUnit: WeightUnit;
   hydrationGoalMl: number;
   theme: AppTheme;
   customAvatarUrl: string | null;
+  locale?: AppLocale;
+  reminders?: MealRemindersConfig;
 }
 
 export const DEFAULT_USER_PREFS: UserPrefs = {
@@ -22,11 +39,42 @@ export interface AuthMetadataPrefs {
   hydrationGoalMl: number;
   /** Preset avatar path (/avatars/...) or short URL; large data: URIs stay in profiles table */
   customAvatarUrl: string | null;
+  locale?: AppLocale;
+  reminders?: MealRemindersConfig;
   hasCustomUploadedAvatar?: boolean;
   updatedAt: string;
 }
 
 const MAX_JWT_AVATAR_LENGTH = 1024;
+
+export function isValidLocale(val: unknown): val is AppLocale {
+  return val === "en" || val === "fr";
+}
+
+export function sanitizeReminders(
+  raw: unknown
+): MealRemindersConfig | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as { enabled?: unknown; slots?: unknown };
+  const validCategories = new Set(["Breakfast", "Lunch", "Dinner", "Snack"]);
+  const rawSlots = Array.isArray(obj.slots) ? obj.slots : [];
+  const cleanSlots = rawSlots
+    .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object"))
+    .filter((s) => validCategories.has(String(s.category)))
+    .map((s) => ({
+      category: s.category as MealRemindersConfig["slots"][number]["category"],
+      enabled: Boolean(s.enabled),
+      time:
+        typeof s.time === "string" && /^\d{2}:\d{2}$/.test(s.time)
+          ? s.time
+          : "12:00",
+    }));
+
+  return {
+    enabled: Boolean(obj.enabled),
+    slots: cleanSlots.length > 0 ? cleanSlots : DEFAULT_REMINDERS_CONFIG.slots,
+  };
+}
 
 export function isValidTheme(val: unknown): val is AppTheme {
   return val === "light" || val === "dark" || val === "midnight";
@@ -52,6 +100,7 @@ export function sanitizeUserPrefs(raw: Partial<UserPrefs> | null | undefined): U
   if (!raw || typeof raw !== "object") {
     return { ...DEFAULT_USER_PREFS };
   }
+  const cleanReminders = sanitizeReminders(raw.reminders);
   return {
     weightUnit: isValidWeightUnit(raw.weightUnit) ? raw.weightUnit : "kg",
     hydrationGoalMl:
@@ -60,6 +109,8 @@ export function sanitizeUserPrefs(raw: Partial<UserPrefs> | null | undefined): U
         : DEFAULT_HYDRATION_GOAL_ML,
     theme: isValidTheme(raw.theme) ? raw.theme : "light",
     customAvatarUrl: sanitizeAvatarUrl(raw.customAvatarUrl),
+    ...(isValidLocale(raw.locale) ? { locale: raw.locale } : {}),
+    ...(cleanReminders ? { reminders: cleanReminders } : {}),
   };
 }
 
@@ -84,6 +135,13 @@ export function extractPrefsFromMetadata(
   }
   if ("customAvatarUrl" in obj) {
     extracted.customAvatarUrl = sanitizeAvatarUrl(obj.customAvatarUrl);
+  }
+  if (isValidLocale(obj.locale)) {
+    extracted.locale = obj.locale;
+  }
+  const parsedRem = sanitizeReminders(obj.reminders);
+  if (parsedRem) {
+    extracted.reminders = parsedRem;
   }
 
   return Object.keys(extracted).length > 0 ? extracted : null;
@@ -130,7 +188,9 @@ export function hasNonDefaultPrefs(prefs: UserPrefs): boolean {
     prefs.theme !== DEFAULT_USER_PREFS.theme ||
     prefs.weightUnit !== DEFAULT_USER_PREFS.weightUnit ||
     prefs.hydrationGoalMl !== DEFAULT_USER_PREFS.hydrationGoalMl ||
-    prefs.customAvatarUrl !== null
+    prefs.customAvatarUrl !== null ||
+    prefs.locale !== undefined ||
+    Boolean(prefs.reminders?.enabled)
   );
 }
 
@@ -192,6 +252,12 @@ export function mergeSyncedPrefs(params: {
         cloudAvatar !== undefined
           ? cloudAvatar
           : (onboarding?.customAvatarUrl ?? local?.customAvatarUrl ?? null),
+      ...(fromMetadata?.locale ?? local?.locale
+        ? { locale: fromMetadata?.locale ?? local?.locale }
+        : {}),
+      ...(fromMetadata?.reminders ?? local?.reminders
+        ? { reminders: fromMetadata?.reminders ?? local?.reminders }
+        : {}),
     };
 
     // If onboarding supplied a brand-new avatar/unit when cloud had none, push it up
@@ -243,6 +309,8 @@ export function buildAuthMetadataPrefs(prefs: UserPrefs): AuthMetadataPrefs {
     weightUnit: sanitized.weightUnit,
     hydrationGoalMl: sanitized.hydrationGoalMl,
     customAvatarUrl: isLargeDataUri ? null : avatar,
+    ...(sanitized.locale ? { locale: sanitized.locale } : {}),
+    ...(sanitized.reminders ? { reminders: sanitized.reminders } : {}),
     hasCustomUploadedAvatar: isLargeDataUri || undefined,
     updatedAt: new Date().toISOString(),
   };

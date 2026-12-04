@@ -167,3 +167,24 @@ drop trigger if exists profiles_set_updated_at on public.profiles;
 create trigger profiles_set_updated_at
   before update on public.profiles
   for each row execute function public.set_updated_at();
+
+-- ============================================================================
+-- 6. MEAL REMINDERS & WEB PUSH SUBSCRIPTIONS (OPTIONAL BACKGROUND PUSH)
+-- ============================================================================
+create table if not exists public.meal_reminders (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  enabled boolean not null default false,
+  timezone text not null default 'UTC',
+  slots_json jsonb not null default '[]'::jsonb,
+  push_subscription jsonb,
+  updated_at timestamptz not null default now()
+);
+
+grant select, insert, update, delete on public.meal_reminders to authenticated;
+alter table public.meal_reminders enable row level security;
+
+drop policy if exists "Users can manage own meal reminders" on public.meal_reminders;
+create policy "Users can manage own meal reminders"
+  on public.meal_reminders for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);

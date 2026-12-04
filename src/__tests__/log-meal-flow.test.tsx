@@ -17,7 +17,7 @@ vi.mock("@/lib/supabase/client", () => ({
   getSupabaseBrowserClient: () => null,
 }));
 
-describe("LogView + FoodAddedModal + TodayPage — Meal Logging & Celebration", () => {
+describe("LogView (AI-First Log In) + FoodAddedModal + TodayPage", () => {
   beforeEach(() => {
     window.localStorage.clear();
     window.localStorage.setItem(
@@ -49,7 +49,7 @@ describe("LogView + FoodAddedModal + TodayPage — Meal Logging & Celebration", 
     );
   });
 
-  it("shows the animated Food Added! celebration with food background, renders distinct meal photos, and updates Today totals live", async () => {
+  it("removes manual tab in favor of AI-first Log In, opens 3D Spatial Scanner, logs EU restaurant meal, edits it on Today, and deletes cleanly", async () => {
     render(
       <TrackerProvider>
         <LogView />
@@ -57,71 +57,79 @@ describe("LogView + FoodAddedModal + TodayPage — Meal Logging & Celebration", 
       </TrackerProvider>
     );
 
-    // Zero auto-selected meal type and blank inputs
+    // Manual tab removed; AI-first "Log In" & "Kitchen AI" tabs active
+    expect(screen.queryByRole("tab", { name: /^Manual$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Log In/i })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    expect(screen.getByRole("tab", { name: /Kitchen AI/i })).toBeInTheDocument();
+
+    // Theme-aware elevated cards (no hardcoded bg-white)
+    const scanCard = screen
+      .getByText(/3D Spatial Food & Label Scan/i)
+      .closest('[data-slot="card"]');
+    expect(scanCard?.className).toContain("bg-[var(--app-surface-elevated)]");
+
+    // Zero auto-selected meal type
     for (const label of ["Breakfast", "Lunch", "Dinner", "Snack"]) {
       expect(screen.getByRole("button", { name: label })).toHaveAttribute(
         "aria-pressed",
         "false"
       );
     }
+
+    // Open & close Cal-AI-style 3D Spatial Scanner modal
+    fireEvent.click(screen.getByRole("button", { name: /Open AI Scanner/i }));
     expect(
-      (screen.getByLabelText(/Weight \/ Portion/i) as HTMLInputElement).value
-    ).toBe("");
+      screen.getByRole("dialog", { name: /Spatial AI Food Scanner/i })
+    ).toBeInTheDocument();
+    expect(screen.getByText("Scan Food")).toBeInTheDocument();
+    expect(screen.getByText("Food Label")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Close scanner"));
 
-    // Switch to AI Scan tab and verify theme-aware cards (no hardcoded bg-white)
-    fireEvent.click(screen.getByRole("tab", { name: /AI Scan/i }));
-    const quickDescribeCard = screen
-      .getByText("Quick Describe Meal")
-      .closest('[data-slot="card"]');
-    const scanCard = screen
-      .getByText("Scan Label or Food Photo")
-      .closest('[data-slot="card"]');
-    expect(quickDescribeCard?.className).toContain(
-      "bg-[var(--app-surface-elevated)]"
-    );
-    expect(scanCard?.className).toContain("bg-[var(--app-surface-elevated)]");
-    fireEvent.click(screen.getByRole("tab", { name: /Manual/i }));
+    // Pick an EU Restaurant dish (Pokawa Poulet Teriyaki: 610 kcal, 40g P)
+    fireEvent.click(screen.getByRole("button", { name: /EU Restaurants/i }));
+    fireEvent.change(screen.getByLabelText("Search EU restaurants"), {
+      target: { value: "Pokawa" },
+    });
+    fireEvent.click(screen.getByText(/Poké Poulet Teriyaki/i));
 
-    // Log a Dinner meal
-    fireEvent.click(screen.getByRole("button", { name: "Dinner" }));
-    fireEvent.change(screen.getByLabelText(/Meal Name/i), {
-      target: { value: "Chicken Rice Bowl" },
-    });
-    fireEvent.change(screen.getByLabelText(/Calories \(kcal\)/i), {
-      target: { value: "620" },
-    });
-    fireEvent.change(screen.getByLabelText(/Total Protein/i), {
-      target: { value: "48" },
-    });
-    fireEvent.change(screen.getByLabelText(/Total Carbs/i), {
-      target: { value: "72" },
-    });
-    fireEvent.change(screen.getByLabelText(/Total Fat/i), {
-      target: { value: "14" },
-    });
+    // Meal Plate renders staged ingredient in theme-aware card
+    expect(screen.getByText(/Meal Plate \(1\)/i)).toBeInTheDocument();
 
+    // Submit meal -> Food Added! celebration pops up
     fireEvent.click(screen.getByRole("button", { name: /Log Meal/i }));
-
-    // Animated Food Added! celebration dialog pops up with theme-aware card & food backdrop
     const dialog = await screen.findByRole("dialog");
-    expect(dialog).toBeInTheDocument();
     expect(screen.getByText("Food Added!")).toBeInTheDocument();
     expect(dialog.innerHTML).toContain("bg-[var(--app-surface-elevated)]");
-    expect(
-      screen.getByText("You have successfully added a meal to your diet schedule")
-    ).toBeInTheDocument();
 
     // Dismiss celebration
     fireEvent.click(screen.getByRole("button", { name: /Great, thanks!/i }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
-    // Today dashboard displays the meal with its matched dinner photo and updated totals
-    const dishImg = screen.getByAltText("Chicken Rice Bowl") as HTMLImageElement;
-    expect(dishImg.getAttribute("src")).toBe("/meals/dinner-chicken.jpg");
-    expect(screen.getByText("Eat 1,580 kcal left.")).toBeInTheDocument();
+    // Today displays updated remaining calories (2200 - 610 = 1590)
+    expect(screen.getByText("Eat 1,590 kcal left.")).toBeInTheDocument();
+
+    // Edit the logged meal via Today's contextual Edit Meal Bottom Sheet
+    fireEvent.click(screen.getByLabelText(/Edit Pokawa Poké Poulet Teriyaki/i));
+    expect(
+      screen.getByRole("dialog", { name: "Edit Meal" })
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Calories \(kcal\)/i), {
+      target: { value: "700" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save Changes/i }));
+
+    // Remaining updates live (2200 - 700 = 1500)
+    await waitFor(() => {
+      expect(screen.getByText("Eat 1,500 kcal left.")).toBeInTheDocument();
+    });
 
     // Deleting the meal restores Today back to empty state
-    fireEvent.click(screen.getByLabelText("Delete Chicken Rice Bowl"));
+    fireEvent.click(
+      screen.getByLabelText(/Delete Pokawa Poké Poulet Teriyaki/i)
+    );
     await waitFor(() => {
       expect(screen.getByText("No meals logged yet")).toBeInTheDocument();
     });

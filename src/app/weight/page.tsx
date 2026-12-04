@@ -1,17 +1,20 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, Minus, Plus, TrendingDown } from "lucide-react";
+import { Check, Minus, Pencil, Plus, Trash2, TrendingDown } from "lucide-react";
+import { BottomSheet } from "@/components/bottom-sheet";
 import { WeightChart } from "@/components/weight-chart";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useTracker } from "@/context/tracker-context";
 import {
   clampMetricValue,
   kgToLbs,
   lbsToKg,
 } from "@/lib/nutrition-utils";
+import type { WeightChartPoint } from "@/lib/types";
 
 type RangeOption = 14 | 21;
 
@@ -23,8 +26,13 @@ export default function WeightPage() {
     weightUnit,
     setWeightUnit,
     logWeight,
+    updateWeight,
+    deleteWeight,
   } = useTracker();
   const [range, setRange] = useState<RangeOption>(14);
+  const [editingEntry, setEditingEntry] = useState<WeightChartPoint | null>(null);
+  const [editWeightVal, setEditWeightVal] = useState("");
+  const [editDateVal, setEditDateVal] = useState("");
 
   const latest = weightSeries[weightSeries.length - 1];
   const previous = weightSeries[weightSeries.length - 2];
@@ -90,6 +98,22 @@ export default function WeightPage() {
     setWeightInput("");
     setSavedFeedback(true);
     window.setTimeout(() => setSavedFeedback(false), 1600);
+  };
+
+  const openEditWeight = (entry: WeightChartPoint) => {
+    setEditingEntry(entry);
+    setEditWeightVal(toUnit(entry.weightKg).toFixed(1));
+    setEditDateVal(entry.date);
+  };
+
+  const handleSaveWeightEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingEntry) return;
+    const parsed = parseFloat(editWeightVal);
+    if (Number.isNaN(parsed) || parsed < minVal || parsed > maxVal) return;
+    const asKg = weightUnit === "lbs" ? lbsToKg(parsed) : parsed;
+    updateWeight(editingEntry.date, asKg, editDateVal || editingEntry.date);
+    setEditingEntry(null);
   };
 
   const recentEntries = [...weightSeries].reverse().slice(0, 7);
@@ -324,11 +348,14 @@ export default function WeightPage() {
                     ? toUnit(entry.weightKg) - toUnit(prev.weightKg)
                     : null;
                   return (
-                    <div
+                    <button
                       key={entry.date}
-                      className="flex items-center justify-between px-4 py-3 text-sm"
+                      type="button"
+                      onClick={() => openEditWeight(entry)}
+                      aria-label={`Edit weigh-in for ${entry.label}`}
+                      className="flex w-full items-center justify-between px-4 py-3 text-left text-sm transition-colors hover:bg-[var(--app-surface-elevated)]"
                     >
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-2">
                         <span className="font-semibold text-[var(--app-ink)]">
                           {entry.label}
                         </span>
@@ -339,7 +366,7 @@ export default function WeightPage() {
                         )}
                       </div>
 
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2.5">
                         <span className="text-xs font-medium text-[var(--app-ink-muted)]">
                           Avg {toUnit(entry.movingAvg7d).toFixed(1)}
                         </span>
@@ -356,8 +383,9 @@ export default function WeightPage() {
                         <span className="font-bold text-[var(--app-ink)]">
                           {toUnit(entry.weightKg).toFixed(1)} {weightUnit}
                         </span>
+                        <Pencil className="size-3.5 text-[var(--app-ink-muted)]" />
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
               </CardContent>
@@ -365,6 +393,70 @@ export default function WeightPage() {
           )}
         </section>
       </div>
+
+      {/* Contextual Edit Weigh-In Bottom Sheet */}
+      <BottomSheet
+        open={editingEntry !== null}
+        onClose={() => setEditingEntry(null)}
+        title="Edit Weigh-In"
+        subtitle="Update weight or date — recalculates your 7d trend & Goals"
+      >
+        <form onSubmit={handleSaveWeightEdit} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-weight-value" className="text-xs font-bold">
+                Weight ({weightUnit})
+              </Label>
+              <Input
+                id="edit-weight-value"
+                type="number"
+                step={stepVal}
+                inputMode="decimal"
+                min={minVal}
+                max={maxVal}
+                value={editWeightVal}
+                onChange={(e) => setEditWeightVal(e.target.value)}
+                className="h-11 rounded-[14px] bg-[var(--app-surface)] text-base font-bold text-[var(--app-ink)] tabular-nums"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-weight-date" className="text-xs font-bold">
+                Date
+              </Label>
+              <Input
+                id="edit-weight-date"
+                type="date"
+                value={editDateVal}
+                onChange={(e) => setEditDateVal(e.target.value)}
+                className="h-11 rounded-[14px] bg-[var(--app-surface)] text-sm font-semibold text-[var(--app-ink)]"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 pt-1">
+            {editingEntry && (
+              <button
+                type="button"
+                onClick={() => {
+                  deleteWeight(editingEntry.date);
+                  setEditingEntry(null);
+                }}
+                className="flex h-12 items-center justify-center gap-1.5 rounded-[16px] bg-red-500/10 px-4 text-xs font-bold text-red-500 hover:bg-red-500/20"
+              >
+                <Trash2 className="size-4" />
+                Delete
+              </button>
+            )}
+            <button
+              type="submit"
+              className="flex h-12 flex-1 items-center justify-center rounded-[16px] bg-[#F97316] text-sm font-bold text-white hover:bg-[#EA580C]"
+            >
+              Save Weigh-In
+            </button>
+          </div>
+        </form>
+      </BottomSheet>
     </div>
   );
 }

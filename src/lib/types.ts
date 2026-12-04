@@ -8,6 +8,20 @@ export type WeightUnit = "kg" | "lbs";
 
 export type AppTheme = "light" | "dark" | "midnight";
 
+export type AppLocale = "en" | "fr";
+
+export interface MealReminderSlot {
+  category: MealCategory;
+  enabled: boolean;
+  /** 24h HH:MM format e.g. "08:00" */
+  time: string;
+}
+
+export interface MealRemindersConfig {
+  enabled: boolean;
+  slots: MealReminderSlot[];
+}
+
 export interface MealIngredient {
   id: string;
   name: string;

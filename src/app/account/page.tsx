@@ -3,12 +3,14 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+  Bell,
   Check,
   ChevronDown,
   ChevronRight,
   Cloud,
   Droplets,
   Flame,
+  Globe,
   LogOut,
   Minus,
   Moon,
@@ -22,6 +24,7 @@ import {
 } from "lucide-react";
 import { AvatarPicker } from "@/components/avatar-picker";
 import { useTracker } from "@/context/tracker-context";
+import { getMessages } from "@/lib/i18n";
 import { APP_THEMES } from "@/lib/media-catalog";
 import {
   formatWeightByUnit,
@@ -41,17 +44,100 @@ export default function AccountPage() {
     weightUnit,
     hydrationGoalMl,
     theme,
+    locale,
+    reminders,
     setWeightUnit,
     updateHydrationGoal,
     setTheme,
+    setLocale,
+    updateReminders,
     setCustomAvatar,
     resetOnboarding,
     resetFirstLaunch,
     signOut,
   } = useTracker();
 
+  const t = getMessages(locale);
   const [signingOut, setSigningOut] = useState(false);
   const [showAvatarDrawer, setShowAvatarDrawer] = useState(false);
+  const [showRemindersDrawer, setShowRemindersDrawer] = useState(false);
+  const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
+
+  const handleToggleReminders = async () => {
+    const nextEnabled = !reminders.enabled;
+    setNotifFeedback(null);
+    if (
+      nextEnabled &&
+      typeof window !== "undefined" &&
+      typeof Notification !== "undefined" &&
+      Notification.permission === "default"
+    ) {
+      const perm = await Notification.requestPermission().catch(() => "denied");
+      if (perm !== "granted") {
+        setNotifFeedback(
+          locale === "fr"
+            ? "Autorisez les notifications dans votre navigateur pour recevoir les rappels."
+            : "Allow notifications in your browser settings to receive meal reminders."
+        );
+      }
+    }
+    updateReminders({ ...reminders, enabled: nextEnabled });
+  };
+
+  const handleSendTestReminder = async () => {
+    setNotifFeedback(null);
+    if (typeof window === "undefined" || typeof Notification === "undefined") {
+      setNotifFeedback(
+        locale === "fr"
+          ? "Notifications non supportées sur ce navigateur."
+          : "Notifications aren't supported in this browser."
+      );
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm === "default") {
+      perm = await Notification.requestPermission().catch(() => "denied");
+    }
+    if (perm !== "granted") {
+      setNotifFeedback(
+        locale === "fr"
+          ? "Notifications bloquées — activez-les dans les paramètres du site."
+          : "Notifications are blocked — enable them in browser site settings."
+      );
+      return;
+    }
+
+    const title =
+      locale === "fr"
+        ? "Rappel CaloriePulse"
+        : "CaloriePulse Meal Reminder";
+    const body =
+      locale === "fr"
+        ? "C'est l'heure de manger ! Ouvrez l'app pour scanner votre repas."
+        : "Time to eat! Tap to scan or log your meal.";
+
+    try {
+      if ("serviceWorker" in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        await reg.showNotification(title, {
+          body,
+          icon: "/icons/icon-192.png",
+          data: { url: "/log" },
+        });
+      } else {
+        new Notification(title, { body, icon: "/icons/icon-192.png" });
+      }
+      setNotifFeedback(
+        locale === "fr" ? "Notification envoyée !" : "Test notification sent!"
+      );
+    } catch {
+      setNotifFeedback(
+        locale === "fr"
+          ? "Impossible d'afficher la notification."
+          : "Could not display notification."
+      );
+    }
+  };
 
   const handleSignOut = async () => {
     setSigningOut(true);
@@ -78,7 +164,7 @@ export default function AccountPage() {
         className="rounded-b-[32px] px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-6 text-white"
       >
         <h1 className="text-2xl font-bold tracking-tight text-white">
-          Account Settings
+          {t.account.title}
         </h1>
 
         <div className="mt-4 flex items-center gap-3.5 rounded-[22px] bg-white/[0.08] p-3.5">
@@ -255,6 +341,164 @@ export default function AccountPage() {
                   })}
                 </div>
               </div>
+            </div>
+
+            {/* Language & Region Row (EN / FR auto-detected + cross-device synced) */}
+            <div className="flex items-center justify-between gap-3 rounded-[20px] border border-[var(--app-border)] bg-[var(--app-surface)] px-3.5 py-3">
+              <div className="flex items-center gap-3">
+                <span className="flex size-10 items-center justify-center rounded-[14px] bg-[var(--app-surface-elevated)] text-[#2563EB] shadow-xs">
+                  <Globe className="size-4" />
+                </span>
+                <div>
+                  <p className="text-sm font-semibold text-[var(--app-ink)]">
+                    {t.account.language}
+                  </p>
+                  <p className="text-xs text-[var(--app-ink-muted)]">
+                    {t.account.languageDesc}
+                  </p>
+                </div>
+              </div>
+
+              <div className="inline-flex shrink-0 rounded-[12px] bg-[var(--app-surface-elevated)] p-1 shadow-xs">
+                {(
+                  [
+                    { id: "en", label: "EN" },
+                    { id: "fr", label: "FR" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={locale === opt.id}
+                    onClick={() => setLocale(opt.id)}
+                    className={`rounded-[9px] px-2.5 py-1 text-xs font-bold uppercase transition-colors ${
+                      locale === opt.id
+                        ? "bg-[#F97316] text-white"
+                        : "text-[var(--app-ink-muted)] hover:text-[var(--app-ink)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Expandable Meal Reminders Drawer (clean, zero clutter) */}
+            <div className="overflow-hidden rounded-[22px] border border-[var(--app-border)] bg-[var(--app-surface)]">
+              <button
+                type="button"
+                onClick={() => setShowRemindersDrawer((v) => !v)}
+                aria-expanded={showRemindersDrawer}
+                className="flex w-full items-center justify-between gap-3 px-3.5 py-3 text-left transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.03]"
+              >
+                <div className="flex items-center gap-3">
+                  <span className="flex size-10 items-center justify-center rounded-[14px] bg-[var(--app-surface-elevated)] text-[#F97316] shadow-xs">
+                    <Bell className="size-4" />
+                  </span>
+                  <div>
+                    <p className="text-sm font-semibold text-[var(--app-ink)]">
+                      {t.account.reminders}
+                    </p>
+                    <p className="text-xs text-[var(--app-ink-muted)]">
+                      {reminders.enabled
+                        ? `${reminders.slots.filter((s) => s.enabled).length} ${
+                            locale === "fr" ? "rappels actifs" : "active slots"
+                          }`
+                        : t.account.remindersDesc}
+                    </p>
+                  </div>
+                </div>
+                {showRemindersDrawer ? (
+                  <ChevronDown className="size-4 text-[var(--app-ink-muted)]" />
+                ) : (
+                  <ChevronRight className="size-4 text-[var(--app-ink-muted)]" />
+                )}
+              </button>
+
+              {showRemindersDrawer && (
+                <div className="space-y-3 border-t border-[var(--app-border)] bg-[var(--app-bg)] px-4 py-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs font-bold text-[var(--app-ink)]">
+                      {t.account.enableReminders}
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={reminders.enabled}
+                      aria-label="Enable Meal Reminders"
+                      onClick={() => void handleToggleReminders()}
+                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full p-1 transition-colors ${
+                        reminders.enabled ? "bg-[#F97316]" : "bg-[#D7D8D9]"
+                      }`}
+                    >
+                      <span
+                        className={`size-5 rounded-full bg-white shadow-sm transition-transform ${
+                          reminders.enabled ? "translate-x-5" : "translate-x-0"
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="space-y-2">
+                    {reminders.slots.map((slot) => (
+                      <div
+                        key={slot.category}
+                        className="flex items-center justify-between gap-2 rounded-2xl bg-[var(--app-surface)] px-3 py-2 text-xs"
+                      >
+                        <label className="flex cursor-pointer items-center gap-2 font-semibold text-[var(--app-ink)]">
+                          <input
+                            type="checkbox"
+                            checked={slot.enabled}
+                            onChange={() =>
+                              updateReminders({
+                                ...reminders,
+                                slots: reminders.slots.map((s) =>
+                                  s.category === slot.category
+                                    ? { ...s, enabled: !s.enabled }
+                                    : s
+                                ),
+                              })
+                            }
+                            className="size-4 rounded accent-[#F97316]"
+                          />
+                          {t.categories[slot.category]}
+                        </label>
+                        <input
+                          type="time"
+                          aria-label={`${slot.category} reminder time`}
+                          value={slot.time}
+                          onChange={(e) =>
+                            updateReminders({
+                              ...reminders,
+                              slots: reminders.slots.map((s) =>
+                                s.category === slot.category
+                                  ? { ...s, time: e.target.value }
+                                  : s
+                              ),
+                            })
+                          }
+                          className="rounded-xl bg-[var(--app-surface-elevated)] px-2.5 py-1 text-xs font-bold text-[var(--app-ink)] tabular-nums"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleSendTestReminder()}
+                    className="flex h-10 w-full items-center justify-center gap-1.5 rounded-[14px] bg-[var(--app-surface)] text-xs font-bold text-[var(--app-ink)] transition-colors hover:bg-[#F97316] hover:text-white"
+                  >
+                    <Bell className="size-3.5" />
+                    {t.account.sendTest}
+                  </button>
+
+                  {notifFeedback && (
+                    <p className="text-[11px] font-medium text-[#F97316]">
+                      {notifFeedback}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Active Target Row */}

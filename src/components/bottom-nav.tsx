@@ -4,17 +4,19 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Flame, Scale, Target, User, UtensilsCrossed } from "lucide-react";
 import { useTracker } from "@/context/tracker-context";
+import { getMessages } from "@/lib/i18n";
 
 const NAV_ITEMS = [
-  { href: "/", label: "Today", icon: Flame },
-  { href: "/log", label: "Log", icon: UtensilsCrossed },
-  { href: "/weight", label: "Weight", icon: Scale },
-  { href: "/goals", label: "Goals", icon: Target },
+  { href: "/", key: "today", icon: Flame },
+  { href: "/log", key: "log", icon: UtensilsCrossed },
+  { href: "/weight", key: "weight", icon: Scale },
+  { href: "/goals", key: "goals", icon: Target },
 ] as const;
 
 export function BottomNav() {
   const pathname = usePathname();
-  const { authUser, effectiveAvatarUrl } = useTracker();
+  const { authUser, effectiveAvatarUrl, locale } = useTracker();
+  const t = getMessages(locale);
 
   const isAccountActive = pathname === "/account";
   const accountInitial = (
@@ -35,9 +37,10 @@ export function BottomNav() {
         style={{ backgroundColor: "var(--app-dock-bg)" }}
         className="pointer-events-auto flex items-center justify-between rounded-[28px] border border-[var(--app-border)] px-2.5 py-2 shadow-[0_12px_36px_rgba(17,18,20,0.18)] backdrop-blur-xl"
       >
-        {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+        {NAV_ITEMS.map(({ href, key, icon: Icon }) => {
           const isActive =
             href === "/" ? pathname === "/" : pathname.startsWith(href);
+          const label = t.nav[key];
 
           return (
             <Link
@@ -59,7 +62,7 @@ export function BottomNav() {
         {/* 5th Tab: Account Widget (displays selected premade or uploaded avatar) */}
         <Link
           href="/account"
-          aria-label="Account"
+          aria-label={t.nav.account}
           aria-current={isAccountActive ? "page" : undefined}
           className={`flex size-12 items-center justify-center rounded-[18px] transition-all active:scale-95 ${
             isAccountActive

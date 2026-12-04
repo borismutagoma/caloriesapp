@@ -8,22 +8,31 @@ import {
   Droplets,
   Flame,
   Minus,
+  Pencil,
   Plus,
   Search,
   Sparkles,
   Trash2,
   Utensils,
+  X,
 } from "lucide-react";
+import { BottomSheet } from "@/components/bottom-sheet";
 import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useTracker } from "@/context/tracker-context";
+import { getMessages } from "@/lib/i18n";
 import { resolveMealImage } from "@/lib/media-catalog";
 import {
   computeDailyNutritionScore,
   computeHydrationProgress,
   computeMacroBreakdown,
   computeMacroProgress,
+  sumMealIngredients,
 } from "@/lib/nutrition-utils";
-import type { MealCategory } from "@/lib/types";
+import type { MealCategory, MealEntry, MealIngredient } from "@/lib/types";
+
+const MEAL_CATEGORIES: MealCategory[] = ["Breakfast", "Lunch", "Dinner", "Snack"];
 
 type CategoryFilter = "all" | "hydration" | "macros" | "meals";
 
@@ -44,13 +53,63 @@ export default function TodayPage() {
     effectiveAvatarUrl,
     hydrationMl,
     hydrationGoalMl,
+    locale,
     addHydration,
+    updateMeal,
     deleteMeal,
   } = useTracker();
+
+  const t = getMessages(locale);
 
   const [todayLabel, setTodayLabel] = useState("Today");
   const [searchQuery, setSearchQuery] = useState("");
   const [activeCategory, setActiveCategory] = useState<CategoryFilter>("all");
+  const [editingMeal, setEditingMeal] = useState<MealEntry | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editCategory, setEditCategory] = useState<MealCategory>("Lunch");
+  const [editCalories, setEditCalories] = useState("");
+  const [editProtein, setEditProtein] = useState("");
+  const [editCarbs, setEditCarbs] = useState("");
+  const [editFat, setEditFat] = useState("");
+  const [editIngredients, setEditIngredients] = useState<MealIngredient[]>([]);
+
+  const openEditMeal = (meal: MealEntry) => {
+    setEditingMeal(meal);
+    setEditName(meal.name);
+    setEditCategory(meal.category);
+    setEditCalories(String(meal.calories));
+    setEditProtein(String(meal.protein));
+    setEditCarbs(String(meal.carbs));
+    setEditFat(String(meal.fat));
+    setEditIngredients(meal.ingredients ? [...meal.ingredients] : []);
+  };
+
+  const handleRemoveEditIngredient = (ingId: string) => {
+    const next = editIngredients.filter((item) => item.id !== ingId);
+    setEditIngredients(next);
+    if (next.length > 0) {
+      const summed = sumMealIngredients(next);
+      setEditCalories(String(summed.calories));
+      setEditProtein(String(summed.protein));
+      setEditCarbs(String(summed.carbs));
+      setEditFat(String(summed.fat));
+    }
+  };
+
+  const handleSaveMealEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingMeal) return;
+    updateMeal(editingMeal.id, {
+      name: editName.trim() || editingMeal.name,
+      category: editCategory,
+      calories: Math.max(0, Number(editCalories) || 0),
+      protein: Math.max(0, Number(editProtein) || 0),
+      carbs: Math.max(0, Number(editCarbs) || 0),
+      fat: Math.max(0, Number(editFat) || 0),
+      ingredients: editIngredients,
+    });
+    setEditingMeal(null);
+  };
 
   useEffect(() => {
     setTodayLabel(
@@ -140,7 +199,7 @@ export default function TodayPage() {
                 {todayLabel}
               </p>
               <h1 className="truncate text-xl font-bold tracking-tight text-white">
-                Hello, {firstName}
+                {t.today.hello}, {firstName}
               </h1>
               <div className="mt-0.5 flex items-center gap-2.5 text-[11px] font-semibold tabular-nums">
                 <span className="inline-flex items-center gap-1 text-[#F97316]">
@@ -179,7 +238,7 @@ export default function TodayPage() {
             <input
               type="text"
               aria-label="Search food database"
-              placeholder="Search our food database..."
+              placeholder={t.today.searchPlaceholder}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="min-w-0 flex-1 bg-transparent text-sm font-medium text-white placeholder:text-white/55 focus:outline-none"
@@ -491,8 +550,13 @@ export default function TodayPage() {
                   return (
                     <Card key={meal.id} className="overflow-hidden py-0">
                       <CardContent className="flex items-stretch gap-3 p-3.5">
-                        {/* Left Details + Floating Macro Badges */}
-                        <div className="flex min-w-0 flex-1 flex-col justify-between gap-2.5">
+                        {/* Left Details + Floating Macro Badges (tap to edit meal) */}
+                        <button
+                          type="button"
+                          onClick={() => openEditMeal(meal)}
+                          aria-label={`Edit ${meal.name}`}
+                          className="flex min-w-0 flex-1 flex-col justify-between gap-2.5 text-left transition-opacity hover:opacity-85"
+                        >
                           <div>
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span
@@ -503,6 +567,7 @@ export default function TodayPage() {
                               <span className="text-[11px] font-medium text-[var(--app-ink-muted)] tabular-nums">
                                 {meal.time}
                               </span>
+                              <Pencil className="size-3 text-[var(--app-ink-muted)]" />
                             </div>
                             <p className="mt-1.5 truncate text-base font-bold text-[var(--app-ink)]">
                               {meal.name}
@@ -532,7 +597,7 @@ export default function TodayPage() {
                               F
                             </span>
                           </div>
-                        </div>
+                        </button>
 
                         {/* Right Distinct Dish Photo + Delete Action */}
                         <div className="relative flex w-24 shrink-0 flex-col items-end justify-between">
@@ -560,6 +625,160 @@ export default function TodayPage() {
           </section>
         )}
       </div>
+
+      {/* Contextual Edit Meal Bottom Sheet */}
+      <BottomSheet
+        open={editingMeal !== null}
+        onClose={() => setEditingMeal(null)}
+        title="Edit Meal"
+        subtitle="Adjust name, category, macros, or ingredients"
+      >
+        <form onSubmit={handleSaveMealEdit} className="space-y-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="edit-meal-name" className="text-xs font-bold">
+              Meal Name
+            </Label>
+            <Input
+              id="edit-meal-name"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              className="h-11 rounded-[14px] bg-[var(--app-surface)] text-sm font-semibold text-[var(--app-ink)]"
+            />
+          </div>
+
+          <div className="grid grid-cols-4 gap-1.5">
+            {MEAL_CATEGORIES.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                aria-pressed={editCategory === cat}
+                onClick={() => setEditCategory(cat)}
+                className={`h-9 rounded-[12px] text-[11px] font-bold transition-colors ${
+                  editCategory === cat
+                    ? "bg-[#2563EB] text-white"
+                    : "bg-[var(--app-surface)] text-[var(--app-ink-muted)]"
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <Label htmlFor="edit-meal-kcal" className="text-xs font-bold">
+                Calories (kcal)
+              </Label>
+              <Input
+                id="edit-meal-kcal"
+                type="number"
+                min={0}
+                value={editCalories}
+                onChange={(e) => setEditCalories(e.target.value)}
+                className="h-11 rounded-[14px] bg-[var(--app-surface)] text-sm font-bold text-[#F97316] tabular-nums"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="edit-meal-protein" className="text-xs font-bold">
+                Protein (g)
+              </Label>
+              <Input
+                id="edit-meal-protein"
+                type="number"
+                min={0}
+                value={editProtein}
+                onChange={(e) => setEditProtein(e.target.value)}
+                className="h-11 rounded-[14px] bg-[var(--app-surface)] text-sm font-bold text-[#2563EB] tabular-nums"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="edit-meal-carbs" className="text-xs font-bold">
+                Carbs (g)
+              </Label>
+              <Input
+                id="edit-meal-carbs"
+                type="number"
+                min={0}
+                value={editCarbs}
+                onChange={(e) => setEditCarbs(e.target.value)}
+                className="h-11 rounded-[14px] bg-[var(--app-surface)] text-sm font-bold text-[var(--app-ink)] tabular-nums"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="edit-meal-fat" className="text-xs font-bold">
+                Fat (g)
+              </Label>
+              <Input
+                id="edit-meal-fat"
+                type="number"
+                min={0}
+                value={editFat}
+                onChange={(e) => setEditFat(e.target.value)}
+                className="h-11 rounded-[14px] bg-[var(--app-surface)] text-sm font-bold text-[var(--app-ink)] tabular-nums"
+              />
+            </div>
+          </div>
+
+          {editIngredients.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-xs font-bold text-[var(--app-ink-muted)]">
+                Ingredients ({editIngredients.length})
+              </p>
+              <div className="max-h-36 space-y-1.5 overflow-y-auto">
+                {editIngredients.map((ing) => (
+                  <div
+                    key={ing.id}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-[var(--app-surface)] px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold text-[var(--app-ink)]">
+                        {ing.name}{" "}
+                        <span className="font-normal text-[var(--app-ink-muted)]">
+                          ({ing.amountLabel})
+                        </span>
+                      </p>
+                      <p className="text-[10px] text-[var(--app-ink-muted)] tabular-nums">
+                        {ing.calories} kcal · {ing.protein}g P · {ing.carbs}g C ·{" "}
+                        {ing.fat}g F
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveEditIngredient(ing.id)}
+                      aria-label={`Remove ${ing.name}`}
+                      className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-[var(--app-surface-elevated)] text-[var(--app-ink-muted)] hover:text-red-500"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center gap-2 pt-1">
+            {editingMeal && (
+              <button
+                type="button"
+                onClick={() => {
+                  deleteMeal(editingMeal.id);
+                  setEditingMeal(null);
+                }}
+                className="flex h-12 items-center justify-center gap-1.5 rounded-[16px] bg-red-500/10 px-4 text-xs font-bold text-red-500 hover:bg-red-500/20"
+              >
+                <Trash2 className="size-4" />
+                Delete
+              </button>
+            )}
+            <button
+              type="submit"
+              className="flex h-12 flex-1 items-center justify-center rounded-[16px] bg-[#F97316] text-sm font-bold text-white hover:bg-[#EA580C]"
+            >
+              Save Changes
+            </button>
+          </div>
+        </form>
+      </BottomSheet>
     </div>
   );
 }

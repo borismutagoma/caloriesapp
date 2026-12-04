@@ -7,18 +7,23 @@ import {
   Flame,
   Minus,
   Moon,
+  Pencil,
   Plus,
   Sparkles,
   TrendingDown,
   TrendingUp,
   Utensils,
 } from "lucide-react";
+import { BottomSheet } from "@/components/bottom-sheet";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useTracker } from "@/context/tracker-context";
 import {
   computeDailyNutritionScore,
   kgToLbs,
+  lbsToKg,
   resolveLatestWeightKg,
 } from "@/lib/nutrition-utils";
 import type { PrimaryGoal } from "@/lib/types";
@@ -47,6 +52,12 @@ export default function GoalsPage() {
   } = useTracker();
 
   const [justTweaked, setJustTweaked] = useState(false);
+  const [editTargetsOpen, setEditTargetsOpen] = useState(false);
+  const [manualCalories, setManualCalories] = useState("");
+  const [manualProtein, setManualProtein] = useState("");
+  const [manualCarbs, setManualCarbs] = useState("");
+  const [manualFat, setManualFat] = useState("");
+  const [manualGoalWeight, setManualGoalWeight] = useState("");
 
   const latestWeightKg = resolveLatestWeightKg(
     weights,
@@ -89,6 +100,47 @@ export default function GoalsPage() {
   const flashSaved = () => {
     setJustTweaked(true);
     window.setTimeout(() => setJustTweaked(false), 1200);
+  };
+
+  const openEditTargets = () => {
+    setManualCalories(String(goals.dailyCalories || 2000));
+    setManualProtein(String(goals.dailyProtein || 150));
+    setManualCarbs(String(goals.dailyCarbs ?? 200));
+    setManualFat(String(goals.dailyFat ?? 65));
+    setManualGoalWeight(
+      goals.goalWeightKg > 0 ? toUnit(goals.goalWeightKg).toFixed(1) : ""
+    );
+    setEditTargetsOpen(true);
+  };
+
+  const macroEstimatedKcal =
+    Math.max(0, Number(manualProtein) || 0) * 4 +
+    Math.max(0, Number(manualCarbs) || 0) * 4 +
+    Math.max(0, Number(manualFat) || 0) * 9;
+
+  const handleSaveManualTargets = (e: React.FormEvent) => {
+    e.preventDefault();
+    const nextCalories = Math.max(1000, Math.round(Number(manualCalories) || 2000));
+    const nextProtein = Math.max(40, Math.round(Number(manualProtein) || 150));
+    const nextCarbs = Math.max(0, Math.round(Number(manualCarbs) || 0));
+    const nextFat = Math.max(0, Math.round(Number(manualFat) || 0));
+    const parsedGoalWt = parseFloat(manualGoalWeight);
+    const nextGoalWeightKg =
+      !Number.isNaN(parsedGoalWt) && parsedGoalWt > 0
+        ? weightUnit === "lbs"
+          ? lbsToKg(parsedGoalWt)
+          : parsedGoalWt
+        : goals.goalWeightKg;
+
+    updateGoals({
+      dailyCalories: nextCalories,
+      dailyProtein: nextProtein,
+      dailyCarbs: nextCarbs,
+      dailyFat: nextFat,
+      goalWeightKg: nextGoalWeightKg,
+    });
+    setEditTargetsOpen(false);
+    flashSaved();
   };
 
   const tweakCalories = (delta: number) => {
@@ -312,19 +364,30 @@ export default function GoalsPage() {
         <Card className="bg-[var(--app-surface-elevated)] py-4 shadow-[0_6px_24px_rgba(17,18,20,0.06)]">
           <CardContent className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-[var(--app-ink)]">
-                Active Daily Targets
-              </h2>
-              {weeklyLabel && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[#F97316]/15 px-2.5 py-0.5 text-[11px] font-bold text-[#F97316] tabular-nums">
-                  {weekly !== undefined && weekly <= 0 ? (
-                    <TrendingDown className="size-3" />
-                  ) : (
-                    <TrendingUp className="size-3" />
-                  )}
-                  {weeklyLabel}
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-bold text-[var(--app-ink)]">
+                  Active Daily Targets
+                </h2>
+                {weeklyLabel && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#F97316]/15 px-2.5 py-0.5 text-[11px] font-bold text-[#F97316] tabular-nums">
+                    {weekly !== undefined && weekly <= 0 ? (
+                      <TrendingDown className="size-3" />
+                    ) : (
+                      <TrendingUp className="size-3" />
+                    )}
+                    {weeklyLabel}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={openEditTargets}
+                aria-label="Edit daily targets manually"
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--app-surface)] px-3 py-1 text-xs font-bold text-[var(--app-ink)] transition-colors hover:bg-[#F97316] hover:text-white"
+              >
+                <Pencil className="size-3" />
+                Edit Targets
+              </button>
             </div>
 
             <div className="flex items-center justify-between gap-3 rounded-[18px] bg-[var(--app-surface)] px-3.5 py-3">
@@ -450,6 +513,115 @@ export default function GoalsPage() {
           Redo AI Onboarding
         </Button>
       </div>
+
+      {/* Contextual Manual Daily Targets Bottom Sheet */}
+      <BottomSheet
+        open={editTargetsOpen}
+        onClose={() => setEditTargetsOpen(false)}
+        title="Manual Daily Targets"
+        subtitle="Customize calories, protein, carbs, fat & target weight"
+      >
+        <form onSubmit={handleSaveManualTargets} className="space-y-4">
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <Label htmlFor="manual-target-kcal" className="text-xs font-bold">
+                Daily Calories (kcal)
+              </Label>
+              <Input
+                id="manual-target-kcal"
+                type="number"
+                min={1000}
+                max={6000}
+                value={manualCalories}
+                onChange={(e) => setManualCalories(e.target.value)}
+                className="h-11 rounded-[14px] bg-[var(--app-surface)] text-sm font-bold text-[#F97316] tabular-nums"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="manual-target-protein" className="text-xs font-bold">
+                Protein (g)
+              </Label>
+              <Input
+                id="manual-target-protein"
+                type="number"
+                min={40}
+                max={400}
+                value={manualProtein}
+                onChange={(e) => setManualProtein(e.target.value)}
+                className="h-11 rounded-[14px] bg-[var(--app-surface)] text-sm font-bold text-[#2563EB] tabular-nums"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="manual-target-carbs" className="text-xs font-bold">
+                Carbs (g)
+              </Label>
+              <Input
+                id="manual-target-carbs"
+                type="number"
+                min={0}
+                max={800}
+                value={manualCarbs}
+                onChange={(e) => setManualCarbs(e.target.value)}
+                className="h-11 rounded-[14px] bg-[var(--app-surface)] text-sm font-bold text-[var(--app-ink)] tabular-nums"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="manual-target-fat" className="text-xs font-bold">
+                Fat (g)
+              </Label>
+              <Input
+                id="manual-target-fat"
+                type="number"
+                min={0}
+                max={250}
+                value={manualFat}
+                onChange={(e) => setManualFat(e.target.value)}
+                className="h-11 rounded-[14px] bg-[var(--app-surface)] text-sm font-bold text-[var(--app-ink)] tabular-nums"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 rounded-[14px] bg-[var(--app-surface)] px-3.5 py-2.5 text-xs tabular-nums">
+            <span className="text-[var(--app-ink-muted)]">
+              Macros sum:{" "}
+              <strong className="text-[var(--app-ink)]">
+                {macroEstimatedKcal.toLocaleString()} kcal
+              </strong>
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                setManualCalories(String(Math.max(1000, macroEstimatedKcal)))
+              }
+              className="rounded-lg bg-[#F97316]/15 px-2.5 py-1 text-[11px] font-bold text-[#F97316] hover:bg-[#F97316] hover:text-white"
+            >
+              Sync kcal
+            </button>
+          </div>
+
+          <div className="space-y-1">
+            <Label htmlFor="manual-target-weight" className="text-xs font-bold">
+              Target Weight ({weightUnit})
+            </Label>
+            <Input
+              id="manual-target-weight"
+              type="number"
+              step="0.1"
+              inputMode="decimal"
+              value={manualGoalWeight}
+              onChange={(e) => setManualGoalWeight(e.target.value)}
+              className="h-11 rounded-[14px] bg-[var(--app-surface)] text-sm font-bold text-[var(--app-ink)] tabular-nums"
+            />
+          </div>
+
+          <button
+            type="submit"
+            className="flex h-12 w-full items-center justify-center rounded-[16px] bg-[#F97316] text-sm font-bold text-white hover:bg-[#EA580C]"
+          >
+            Save Targets
+          </button>
+        </form>
+      </BottomSheet>
     </div>
   );
 }

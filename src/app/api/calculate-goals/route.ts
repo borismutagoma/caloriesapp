@@ -114,6 +114,7 @@ export async function POST(request: Request) {
       freeform?: string;
       messages?: ChatTurn[];
       conversation?: ChatTurn[];
+      locale?: string;
     } | null;
 
     if (!body) {
@@ -122,6 +123,11 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    const localeInstruction =
+      body.locale === "fr"
+        ? "\nRespond with meal_split_advice, ai_rationale, and any follow_up_question in natural French."
+        : "";
 
     const isConversational = body.mode === "text" || body.mode === "fast";
     const resolvedProfile =
@@ -169,10 +175,10 @@ export async function POST(request: Request) {
       const transcript = turns
         .map((t) => `${t.role === "user" ? "User" : "Coach"}: ${t.text.trim()}`)
         .join("\n");
-      promptPayload = `${CONVERSATIONAL_PROMPT}\n\nConversation:\n${transcript}`;
+      promptPayload = `${CONVERSATIONAL_PROMPT}${localeInstruction}\n\nConversation:\n${transcript}`;
     } else if (resolvedProfile) {
       const p = resolvedProfile;
-      promptPayload = `${GUIDED_PROMPT}
+      promptPayload = `${GUIDED_PROMPT}${localeInstruction}
 
 Structured user profile:
 - Primary Goal: ${p.primaryGoal ?? "cut"}
