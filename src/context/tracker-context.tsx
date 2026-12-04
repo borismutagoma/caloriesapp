@@ -136,6 +136,8 @@ interface TrackerContextValue {
   ) => void;
   deleteMeal: (id: string) => void;
   addPreset: (preset: AddPresetInput) => void;
+  deletePreset: (id: string) => void;
+  togglePrepMealForToday: (preset: MealPreset) => "added" | "removed";
   logWeight: (weightKg: number, date?: string) => void;
   updateWeight: (
     originalDate: string,
@@ -655,6 +657,19 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
 
       const freshMetadata =
         freshUserRes?.data?.user?.user_metadata ?? user.user_metadata;
+      const cloudPresetsRaw = (
+        freshMetadata as Record<string, unknown> | undefined
+      )?.caloriepulse_presets;
+      if (Array.isArray(cloudPresetsRaw) && cloudPresetsRaw.length > 0) {
+        const cloudPresets = cloudPresetsRaw.filter(
+          (p): p is MealPreset =>
+            Boolean(p && typeof p === "object" && typeof (p as MealPreset).name === "string")
+        );
+        if (cloudPresets.length > 0) {
+          setPresets(cloudPresets);
+          writeUserPresets(user.id, cloudPresets);
+        }
+      }
       const syncedPrefsResult = mergeSyncedPrefs({
         profileRow: (profileRes.data as Record<string, unknown> | null) ?? null,
         userMetadata: freshMetadata,
@@ -1232,6 +1247,29 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const syncPresetsToCloud = (nextPresets: MealPreset[]) => {
+    const user = authUserRef.current;
+    const supabase = getSupabaseBrowserClient();
+    if (!user || !supabase || typeof supabase.auth.updateUser !== "function") {
+      return;
+    }
+    const compactPresets = nextPresets.slice(0, 12).map((p) => ({
+      id: p.id,
+      name: p.name,
+      category: p.category,
+      calories: p.calories,
+      protein: p.protein,
+      carbs: p.carbs,
+      fat: p.fat,
+      isCustom: true,
+    }));
+    void supabase.auth
+      .updateUser({
+        data: { caloriepulse_presets: compactPresets },
+      })
+      .catch(() => undefined);
+  };
+
   const addPreset = (input: AddPresetInput) => {
     const trimmedName = input.name.trim();
     if (!trimmedName) return;
@@ -1255,8 +1293,41 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
       const filtered = prev.filter(
         (p) => p.name.toLowerCase() !== trimmedName.toLowerCase()
       );
-      return [newPreset, ...filtered];
+      const next = [newPreset, ...filtered];
+      syncPresetsToCloud(next);
+      return next;
     });
+  };
+
+  const deletePreset = (id: string) => {
+    setPresets((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      syncPresetsToCloud(next);
+      return next;
+    });
+  };
+
+  const togglePrepMealForToday = (preset: MealPreset): "added" | "removed" => {
+    const targetName = preset.name.trim().toLowerCase();
+    const existing = mealsRef.current.find(
+      (m) =>
+        m.category === preset.category &&
+        m.name.trim().toLowerCase() === targetName
+    );
+    if (existing) {
+      deleteMeal(existing.id);
+      return "removed";
+    }
+    addMeal({
+      name: preset.name,
+      category: preset.category,
+      calories: preset.calories,
+      protein: preset.protein,
+      carbs: preset.carbs,
+      fat: preset.fat,
+      ingredients: preset.ingredients,
+    });
+    return "added";
   };
 
   const logWeight = (weightKg: number, date?: string) => {
@@ -1679,6 +1750,8 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
         updateMeal,
         deleteMeal,
         addPreset,
+        deletePreset,
+        togglePrepMealForToday,
         logWeight,
         updateWeight,
         deleteWeight,

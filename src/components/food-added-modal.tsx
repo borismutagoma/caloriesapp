@@ -2,17 +2,16 @@
 
 import Link from "next/link";
 import { Check, Sparkles, X } from "lucide-react";
-import {
-  MEAL_IMAGE_CATALOG,
-  resolveMealImage,
-} from "@/lib/media-catalog";
-import type { MealCategory } from "@/lib/types";
+import { MealVisualBadge } from "@/components/meal-visual-badge";
+import { MEAL_IMAGE_CATALOG } from "@/lib/media-catalog";
+import type { MealCategory, MealIngredient } from "@/lib/types";
 
 export interface AddedMealSummary {
   name: string;
   category: MealCategory;
   calories: number;
   protein: number;
+  ingredients?: MealIngredient[];
   savedPreset?: boolean;
 }
 
@@ -28,8 +27,6 @@ interface FoodAddedModalProps {
  */
 export function FoodAddedModal({ meal, onClose }: FoodAddedModalProps) {
   if (!meal) return null;
-
-  const mealVisual = resolveMealImage(meal.name, meal.category);
 
   return (
     <div
@@ -84,11 +81,11 @@ export function FoodAddedModal({ meal, onClose }: FoodAddedModalProps) {
 
         {/* Logged Meal Dish Preview Strip */}
         <div className="mt-4 flex items-center gap-3 rounded-[20px] border border-[var(--app-border)] bg-[var(--app-surface)] p-2.5 text-left">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={mealVisual.src}
-            alt={mealVisual.alt}
-            className="size-13 shrink-0 rounded-[14px] bg-white object-cover shadow-xs"
+          <MealVisualBadge
+            mealName={meal.name}
+            category={meal.category}
+            ingredients={meal.ingredients}
+            size="md"
           />
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-bold text-[var(--app-ink)]">

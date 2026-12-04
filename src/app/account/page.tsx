@@ -295,13 +295,17 @@ export default function AccountPage() {
                 </button>
               </div>
 
-              {/* 3 Theme Cards */}
+              {/* Clean Minimalist Vertical Theme List (no color swatch circles) */}
               <div className="space-y-1.5 pt-1">
                 <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--app-ink-muted)]">
                   <Palette className="size-3.5 text-[#F97316]" />
-                  App Theme
+                  {t.account.appTheme}
                 </p>
-                <div className="grid grid-cols-3 gap-2">
+                <div
+                  role="radiogroup"
+                  aria-label="App Theme"
+                  className="divide-y divide-[var(--app-border)] overflow-hidden rounded-[16px] border border-[var(--app-border)] bg-[var(--app-surface-elevated)]"
+                >
                   {APP_THEMES.map((option) => {
                     const active = theme === option.id;
                     return (
@@ -310,32 +314,33 @@ export default function AccountPage() {
                         type="button"
                         aria-pressed={active}
                         onClick={() => setTheme(option.id)}
-                        className={`relative flex flex-col items-start rounded-[16px] border-2 bg-[var(--app-surface-elevated)] p-2.5 text-left transition-all ${
+                        className={`flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors ${
                           active
-                            ? "border-[#F97316] ring-2 ring-[#F97316]/20"
-                            : "border-transparent hover:border-[var(--app-border)]"
+                            ? "bg-[#F97316]/10"
+                            : "hover:bg-[var(--app-surface)]"
                         }`}
                       >
-                        <div className="flex items-center gap-1">
-                          {option.swatches.map((hex, i) => (
-                            <span
-                              key={i}
-                              style={{ backgroundColor: hex }}
-                              className="size-4 rounded-full border border-black/15"
-                            />
-                          ))}
+                        <div className="min-w-0">
+                          <p
+                            className={`text-xs font-bold ${
+                              active ? "text-[#F97316]" : "text-[var(--app-ink)]"
+                            }`}
+                          >
+                            {option.name}
+                          </p>
+                          <p className="text-[11px] leading-snug text-[var(--app-ink-muted)]">
+                            {option.subtitle}
+                          </p>
                         </div>
-                        <p className="mt-2 text-xs font-bold text-[var(--app-ink)]">
-                          {option.name}
-                        </p>
-                        <p className="text-[10px] leading-tight text-[var(--app-ink-muted)]">
-                          {option.subtitle}
-                        </p>
-                        {active && (
-                          <span className="absolute top-2 right-2 flex size-4 items-center justify-center rounded-full bg-[#F97316] text-white">
-                            <Check className="size-2.5 stroke-[3]" />
-                          </span>
-                        )}
+                        <span
+                          className={`flex size-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${
+                            active
+                              ? "border-[#F97316] bg-[#F97316] text-white"
+                              : "border-[var(--app-border)] bg-transparent"
+                          }`}
+                        >
+                          {active && <Check className="size-3 stroke-[3]" />}
+                        </span>
                       </button>
                     );
                   })}

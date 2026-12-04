@@ -8,7 +8,6 @@ import {
   Barcode,
   Bookmark,
   Camera,
-  Check,
   ChefHat,
   FileText,
   Layers,
@@ -33,6 +32,7 @@ import {
   type SpatialScanResult,
 } from "@/components/food-scanner-modal";
 import { KitchenAiPanel } from "@/components/kitchen-ai-panel";
+import { MealPrepChecklist } from "@/components/meal-prep-checklist";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -43,7 +43,6 @@ import {
   searchEuRestaurants,
 } from "@/lib/eu-restaurants";
 import { getMessages } from "@/lib/i18n";
-import { resolveMealImage } from "@/lib/media-catalog";
 import {
   type FoodSearchItem,
   type OffProduct,
@@ -52,7 +51,7 @@ import {
   sumMealIngredients,
   toNonNegativeNumber,
 } from "@/lib/nutrition-utils";
-import type { MealCategory, MealIngredient, MealPreset } from "@/lib/types";
+import type { MealCategory, MealIngredient } from "@/lib/types";
 
 const CATEGORIES: MealCategory[] = ["Breakfast", "Lunch", "Dinner", "Snack"];
 
@@ -78,7 +77,6 @@ export function LogView() {
   const {
     addMeal,
     addPreset,
-    presets,
     totals,
     goals,
     userProfile,
@@ -119,9 +117,6 @@ export function LogView() {
 
   const [error, setError] = useState<string | null>(null);
   const [lastAdded, setLastAdded] = useState<AddedMealSummary | null>(null);
-  const [recentlyAddedPresetId, setRecentlyAddedPresetId] = useState<
-    string | null
-  >(null);
 
   const stagedTotals = useMemo(
     () => sumMealIngredients(stagedIngredients),
@@ -397,6 +392,7 @@ export function LogView() {
       category,
       calories: finalTotals.calories,
       protein: finalTotals.protein,
+      ingredients: stagedIngredients,
       savedPreset: saveToFrequent,
     });
     setStagedIngredients([]);
@@ -404,26 +400,6 @@ export function LogView() {
     setSaveToFrequent(false);
     setParseNote(null);
     setError(null);
-  };
-
-  const handleQuickPreset = (preset: MealPreset) => {
-    addMeal({
-      name: preset.name,
-      category: preset.category,
-      calories: preset.calories,
-      protein: preset.protein,
-      carbs: preset.carbs,
-      fat: preset.fat,
-      ingredients: preset.ingredients,
-    });
-    setRecentlyAddedPresetId(preset.id);
-    setLastAdded({
-      name: preset.name,
-      category: preset.category,
-      calories: preset.calories,
-      protein: preset.protein,
-    });
-    window.setTimeout(() => setRecentlyAddedPresetId(null), 1200);
   };
 
   const remainingKcal = Math.max(
@@ -518,6 +494,9 @@ export function LogView() {
             locale={locale}
             dailyCalories={goals.dailyCalories}
             dailyProtein={goals.dailyProtein}
+            dailyCarbs={goals.dailyCarbs}
+            dailyFat={goals.dailyFat}
+            mealFrequency={userProfile.mealFrequency}
             remainingCalories={remainingKcal}
             remainingProtein={remainingProtein}
             primaryGoal={userProfile.primaryGoal}
@@ -528,7 +507,11 @@ export function LogView() {
                 category: recipe.category,
                 calories: recipe.calories,
                 protein: recipe.protein,
+                ingredients: recipe.ingredients,
               });
+            }}
+            onSaveToPrep={(recipe) => {
+              addPreset(recipe);
             }}
           />
         ) : (
@@ -955,65 +938,19 @@ export function LogView() {
               </button>
             </form>
 
-            {/* Saved Frequent Meals */}
-            {presets.length > 0 && (
-              <section className="space-y-2.5 pt-2">
-                <h2 className="text-sm font-bold text-[var(--app-ink)]">
-                  {t.log.frequentMeals}
-                </h2>
-                <div className="space-y-2">
-                  {presets.map((preset) => {
-                    const justAdded = recentlyAddedPresetId === preset.id;
-                    const visual = resolveMealImage(preset.name, preset.category);
-                    return (
-                      <div
-                        key={preset.id}
-                        className="flex items-center justify-between gap-3 rounded-[20px] border border-[var(--app-border)] bg-[var(--app-surface)] px-3.5 py-2.5"
-                      >
-                        <div className="flex min-w-0 items-center gap-3">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={visual.src}
-                            alt={visual.alt}
-                            className="size-11 shrink-0 rounded-[14px] bg-white object-cover shadow-xs"
-                          />
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-bold text-[var(--app-ink)]">
-                              {preset.name}
-                            </p>
-                            <p className="text-xs font-medium text-[var(--app-ink-muted)] tabular-nums">
-                              {t.categories[preset.category]} · {preset.calories}{" "}
-                              kcal · {preset.protein}g P
-                            </p>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleQuickPreset(preset)}
-                          className={`flex h-9 shrink-0 items-center gap-1 rounded-[12px] px-3 text-xs font-bold transition-colors ${
-                            justAdded
-                              ? "bg-[#22C55E] text-white"
-                              : "bg-[#111214] text-white hover:bg-[#F97316] dark:bg-white dark:text-[#111214]"
-                          }`}
-                        >
-                          {justAdded ? (
-                            <>
-                              <Check className="size-3.5" />
-                              {t.log.added}
-                            </>
-                          ) : (
-                            <>
-                              <Plus className="size-3.5" />
-                              {t.log.add}
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
+            {/* Synchronized Daily Meal Prep Checklist */}
+            <MealPrepChecklist
+              allowDelete
+              onMealLogged={(preset) =>
+                setLastAdded({
+                  name: preset.name,
+                  category: preset.category,
+                  calories: preset.calories,
+                  protein: preset.protein,
+                  ingredients: preset.ingredients,
+                })
+              }
+            />
           </>
         )}
       </div>

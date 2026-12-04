@@ -17,12 +17,13 @@ import {
   X,
 } from "lucide-react";
 import { BottomSheet } from "@/components/bottom-sheet";
+import { MealPrepChecklist } from "@/components/meal-prep-checklist";
+import { MealVisualBadge } from "@/components/meal-visual-badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useTracker } from "@/context/tracker-context";
 import { getMessages } from "@/lib/i18n";
-import { resolveMealImage } from "@/lib/media-catalog";
 import {
   computeDailyNutritionScore,
   computeHydrationProgress,
@@ -499,7 +500,10 @@ export default function TodayPage() {
           </Card>
         )}
 
-        {/* Diet & Nutrition — Today's Meals with Distinct Food Photos (Figma 46:1935) */}
+        {/* Daily Meal Prep Checklist (shown only when user has saved meal-prep items) */}
+        {showMeals && <MealPrepChecklist collapsible />}
+
+        {/* Diet & Nutrition — Today's Meals with Smart Ingredient Emblems */}
         {showMeals && (
           <section className="space-y-3">
             <div className="flex items-center justify-between">
@@ -545,81 +549,78 @@ export default function TodayPage() {
               </Card>
             ) : (
               <div className="space-y-3">
-                {meals.map((meal) => {
-                  const visual = resolveMealImage(meal.name, meal.category);
-                  return (
-                    <Card key={meal.id} className="overflow-hidden py-0">
-                      <CardContent className="flex items-stretch gap-3 p-3.5">
-                        {/* Left Details + Floating Macro Badges (tap to edit meal) */}
+                {meals.map((meal) => (
+                  <Card key={meal.id} className="overflow-hidden py-0">
+                    <CardContent className="flex items-stretch gap-3 p-3.5">
+                      {/* Left Details + Floating Macro Badges (tap to edit meal) */}
+                      <button
+                        type="button"
+                        onClick={() => openEditMeal(meal)}
+                        aria-label={`Edit ${meal.name}`}
+                        className="flex min-w-0 flex-1 flex-col justify-between gap-2.5 text-left transition-opacity hover:opacity-85"
+                      >
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${CATEGORY_BADGE_STYLES[meal.category]}`}
+                            >
+                              {meal.category}
+                            </span>
+                            <span className="text-[11px] font-medium text-[var(--app-ink-muted)] tabular-nums">
+                              {meal.time}
+                            </span>
+                            <Pencil className="size-3 text-[var(--app-ink-muted)]" />
+                          </div>
+                          <p className="mt-1.5 truncate text-base font-bold text-[var(--app-ink)]">
+                            {meal.name}
+                          </p>
+                          <p className="mt-0.5 text-xs font-bold text-[#F97316] tabular-nums">
+                            {meal.calories} kcal
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                          <span className="rounded-xl bg-[var(--app-surface-elevated)] px-2 py-1 text-[10px] font-semibold text-[var(--app-ink)]">
+                            <strong className="text-[#2563EB]">
+                              {meal.protein}g
+                            </strong>{" "}
+                            P
+                          </span>
+                          <span className="rounded-xl bg-[var(--app-surface-elevated)] px-2 py-1 text-[10px] font-semibold text-[var(--app-ink)]">
+                            <strong className="text-[#F97316]">
+                              {meal.carbs}g
+                            </strong>{" "}
+                            C
+                          </span>
+                          <span className="rounded-xl bg-[var(--app-surface-elevated)] px-2 py-1 text-[10px] font-semibold text-[var(--app-ink)]">
+                            <strong className="text-[#22C55E]">
+                              {meal.fat}g
+                            </strong>{" "}
+                            F
+                          </span>
+                        </div>
+                      </button>
+
+                      {/* Right Ingredient-Matched Meal Emblem + Delete Action */}
+                      <div className="relative flex w-24 shrink-0 flex-col items-end justify-between">
+                        <MealVisualBadge
+                          mealName={meal.name}
+                          category={meal.category}
+                          ingredients={meal.ingredients}
+                          size="lg"
+                        />
                         <button
                           type="button"
-                          onClick={() => openEditMeal(meal)}
-                          aria-label={`Edit ${meal.name}`}
-                          className="flex min-w-0 flex-1 flex-col justify-between gap-2.5 text-left transition-opacity hover:opacity-85"
+                          onClick={() => deleteMeal(meal.id)}
+                          aria-label={`Delete ${meal.name}`}
+                          className="absolute top-1.5 right-1.5 flex size-7 items-center justify-center rounded-xl bg-[#111214]/75 text-white backdrop-blur-sm transition-colors hover:bg-red-600"
                         >
-                          <div>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span
-                                className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${CATEGORY_BADGE_STYLES[meal.category]}`}
-                              >
-                                {meal.category}
-                              </span>
-                              <span className="text-[11px] font-medium text-[var(--app-ink-muted)] tabular-nums">
-                                {meal.time}
-                              </span>
-                              <Pencil className="size-3 text-[var(--app-ink-muted)]" />
-                            </div>
-                            <p className="mt-1.5 truncate text-base font-bold text-[var(--app-ink)]">
-                              {meal.name}
-                            </p>
-                            <p className="mt-0.5 text-xs font-bold text-[#F97316] tabular-nums">
-                              {meal.calories} kcal
-                            </p>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
-                            <span className="rounded-xl bg-[var(--app-surface-elevated)] px-2 py-1 text-[10px] font-semibold text-[var(--app-ink)]">
-                              <strong className="text-[#2563EB]">
-                                {meal.protein}g
-                              </strong>{" "}
-                              P
-                            </span>
-                            <span className="rounded-xl bg-[var(--app-surface-elevated)] px-2 py-1 text-[10px] font-semibold text-[var(--app-ink)]">
-                              <strong className="text-[#F97316]">
-                                {meal.carbs}g
-                              </strong>{" "}
-                              C
-                            </span>
-                            <span className="rounded-xl bg-[var(--app-surface-elevated)] px-2 py-1 text-[10px] font-semibold text-[var(--app-ink)]">
-                              <strong className="text-[#22C55E]">
-                                {meal.fat}g
-                              </strong>{" "}
-                              F
-                            </span>
-                          </div>
+                          <Trash2 className="size-3.5" />
                         </button>
-
-                        {/* Right Distinct Dish Photo + Delete Action */}
-                        <div className="relative flex w-24 shrink-0 flex-col items-end justify-between">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={visual.src}
-                            alt={visual.alt}
-                            className="size-24 rounded-[18px] bg-white object-cover shadow-sm"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => deleteMeal(meal.id)}
-                            aria-label={`Delete ${meal.name}`}
-                            className="absolute top-1.5 right-1.5 flex size-7 items-center justify-center rounded-xl bg-[#111214]/75 text-white backdrop-blur-sm transition-colors hover:bg-red-600"
-                          >
-                            <Trash2 className="size-3.5" />
-                          </button>
-                        </div>
-                      </CardContent>
-                    </Card>
-                  );
-                })}
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
               </div>
             )}
           </section>

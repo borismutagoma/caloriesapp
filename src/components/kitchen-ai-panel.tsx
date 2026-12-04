@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import {
+  Bookmark,
   Camera,
   Check,
   ChefHat,
@@ -10,6 +11,7 @@ import {
   Plus,
   ShoppingBasket,
   Sparkles,
+  Target,
 } from "lucide-react";
 import type {
   KitchenRecipeIdea,
@@ -18,12 +20,15 @@ import type {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import type { MealCategory, PrimaryGoal } from "@/lib/types";
+import type { MealCategory, MealIngredient, PrimaryGoal } from "@/lib/types";
 
 interface KitchenAiPanelProps {
   locale: "en" | "fr";
   dailyCalories: number;
   dailyProtein: number;
+  dailyCarbs?: number;
+  dailyFat?: number;
+  mealFrequency?: string;
   remainingCalories: number;
   remainingProtein: number;
   primaryGoal: PrimaryGoal;
@@ -34,19 +39,47 @@ interface KitchenAiPanelProps {
     protein: number;
     carbs: number;
     fat: number;
+    ingredients?: MealIngredient[];
+  }) => void;
+  onSaveToPrep?: (recipe: {
+    name: string;
+    category: MealCategory;
+    calories: number;
+    protein: number;
+    carbs: number;
+    fat: number;
+    ingredients?: MealIngredient[];
   }) => void;
 }
 
 type KitchenSubMode = "groceries" | "market";
 
+function toMealIngredients(recipe: KitchenRecipeIdea): MealIngredient[] | undefined {
+  if (!recipe.ingredients || recipe.ingredients.length === 0) return undefined;
+  return recipe.ingredients.map((ing, idx) => ({
+    id: `kit-${Date.now()}-${idx}`,
+    name: ing.name,
+    amountLabel: ing.amount_label || `${ing.grams}g`,
+    grams: ing.grams,
+    calories: ing.calories,
+    protein: ing.protein,
+    carbs: ing.carbs,
+    fat: ing.fat,
+  }));
+}
+
 export function KitchenAiPanel({
   locale,
   dailyCalories,
   dailyProtein,
+  dailyCarbs,
+  dailyFat,
+  mealFrequency,
   remainingCalories,
   remainingProtein,
   primaryGoal,
   onLogRecipe,
+  onSaveToPrep,
 }: KitchenAiPanelProps) {
   const isFr = locale === "fr";
   const fileRef = useRef<HTMLInputElement>(null);
@@ -60,7 +93,9 @@ export function KitchenAiPanel({
   const [groceryRecipes, setGroceryRecipes] = useState<KitchenRecipeIdea[]>([]);
 
   const [days, setDays] = useState<3 | 5 | 7>(3);
-  const [budgetTier, setBudgetTier] = useState<"budget" | "balanced" | "high-protein">("balanced");
+  const [budgetTier, setBudgetTier] = useState<
+    "budget" | "balanced" | "high-protein"
+  >("balanced");
   const [loadingMarket, setLoadingMarket] = useState(false);
   const [marketError, setMarketError] = useState<string | null>(null);
   const [currency, setCurrency] = useState("€");
@@ -70,6 +105,12 @@ export function KitchenAiPanel({
   const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>({});
   const [marketRecipes, setMarketRecipes] = useState<KitchenRecipeIdea[]>([]);
   const [loggedRecipeName, setLoggedRecipeName] = useState<string | null>(null);
+  const [savedPrepName, setSavedPrepName] = useState<string | null>(null);
+
+  const safeDailyKcal = dailyCalories || 2000;
+  const safeDailyProtein = dailyProtein || 150;
+  const safeDailyCarbs = dailyCarbs || 210;
+  const safeDailyFat = dailyFat || 65;
 
   const handleGenerateFromGroceries = async (overrideFile?: File) => {
     const activeFile = overrideFile ?? selectedFile;
@@ -84,10 +125,19 @@ export function KitchenAiPanel({
       formData.append("groceriesText", groceriesText.trim());
       formData.append("locale", locale);
       formData.append("primaryGoal", primaryGoal);
-      formData.append("dailyCalories", String(dailyCalories || 2000));
-      formData.append("dailyProtein", String(dailyProtein || 150));
-      formData.append("remainingCalories", String(Math.max(300, remainingCalories || 1200)));
-      formData.append("remainingProtein", String(Math.max(25, remainingProtein || 90)));
+      formData.append("mealFrequency", mealFrequency || "3 Classic Meals");
+      formData.append("dailyCalories", String(safeDailyKcal));
+      formData.append("dailyProtein", String(safeDailyProtein));
+      formData.append("dailyCarbs", String(safeDailyCarbs));
+      formData.append("dailyFat", String(safeDailyFat));
+      formData.append(
+        "remainingCalories",
+        String(Math.max(300, remainingCalories || 1200))
+      );
+      formData.append(
+        "remainingProtein",
+        String(Math.max(25, remainingProtein || 90))
+      );
       if (activeFile) {
         formData.append("image", activeFile);
       }
@@ -129,8 +179,11 @@ export function KitchenAiPanel({
           days,
           budgetTier,
           primaryGoal,
-          dailyCalories: dailyCalories || 2000,
-          dailyProtein: dailyProtein || 150,
+          mealFrequency: mealFrequency || "3 Classic Meals",
+          dailyCalories: safeDailyKcal,
+          dailyProtein: safeDailyProtein,
+          dailyCarbs: safeDailyCarbs,
+          dailyFat: safeDailyFat,
           region: "EU",
           locale,
         }),
@@ -144,7 +197,9 @@ export function KitchenAiPanel({
         error?: string;
       };
       if (!res.ok) {
-        throw new Error(data.error || "Could not generate market shopping plan.");
+        throw new Error(
+          data.error || "Could not generate market shopping plan."
+        );
       }
 
       setCurrency(data.currency ?? "€");
@@ -162,17 +217,27 @@ export function KitchenAiPanel({
     }
   };
 
+  const buildPayload = (recipe: KitchenRecipeIdea) => ({
+    name: recipe.name,
+    category: recipe.category,
+    calories: recipe.calories,
+    protein: recipe.protein,
+    carbs: recipe.carbs,
+    fat: recipe.fat,
+    ingredients: toMealIngredients(recipe),
+  });
+
   const triggerLog = (recipe: KitchenRecipeIdea) => {
-    onLogRecipe({
-      name: recipe.name,
-      category: recipe.category,
-      calories: recipe.calories,
-      protein: recipe.protein,
-      carbs: recipe.carbs,
-      fat: recipe.fat,
-    });
+    onLogRecipe(buildPayload(recipe));
     setLoggedRecipeName(recipe.name);
     window.setTimeout(() => setLoggedRecipeName(null), 1600);
+  };
+
+  const triggerSavePrep = (recipe: KitchenRecipeIdea) => {
+    if (!onSaveToPrep) return;
+    onSaveToPrep(buildPayload(recipe));
+    setSavedPrepName(recipe.name);
+    window.setTimeout(() => setSavedPrepName(null), 1600);
   };
 
   return (
@@ -218,10 +283,10 @@ export function KitchenAiPanel({
                     ? "Cuisinez selon vos objectifs"
                     : "Turn Groceries into Goal-Matched Meals"}
                 </h2>
-                <p className="mt-0.5 text-xs text-[var(--app-ink-muted)]">
+                <p className="mt-0.5 text-xs text-[var(--app-ink-muted)] tabular-nums">
                   {isFr
-                    ? `Adapté à votre reste du jour (~${remainingCalories} kcal · ${remainingProtein}g P).`
-                    : `Tailored to your remaining budget (~${remainingCalories} kcal · ${remainingProtein}g P).`}
+                    ? `Calibré sur vos objectifs (${safeDailyKcal} kcal · ${safeDailyProtein}g P · reste ~${remainingCalories} kcal).`
+                    : `Calibrated to your goals (${safeDailyKcal} kcal · ${safeDailyProtein}g P · ~${remainingCalories} kcal left).`}
                 </p>
               </div>
 
@@ -272,19 +337,25 @@ export function KitchenAiPanel({
 
               <Button
                 type="button"
-                disabled={loadingGroceries || (!groceriesText.trim() && !selectedFile)}
+                disabled={
+                  loadingGroceries || (!groceriesText.trim() && !selectedFile)
+                }
                 onClick={() => void handleGenerateFromGroceries()}
                 className="h-11 w-full rounded-[14px] bg-[#F97316] text-xs font-bold text-white hover:bg-[#EA580C]"
               >
                 {loadingGroceries ? (
                   <>
                     <Loader2 className="size-4 animate-spin" />
-                    {isFr ? "Création de vos recettes..." : "Crafting custom meals..."}
+                    {isFr
+                      ? "Création de vos recettes..."
+                      : "Crafting custom meals..."}
                   </>
                 ) : (
                   <>
                     <Sparkles className="size-4" />
-                    {isFr ? "Générer 3 Repas Sur-Mesure" : "Build 3 Custom Meals"}
+                    {isFr
+                      ? "Générer 3 Repas Sur-Mesure"
+                      : "Build 3 Custom Meals"}
                   </>
                 )}
               </Button>
@@ -314,15 +385,21 @@ export function KitchenAiPanel({
             <RecipeCard
               key={recipe.name}
               recipe={recipe}
+              dailyCalories={safeDailyKcal}
+              dailyProtein={safeDailyProtein}
               isFr={isFr}
               justLogged={loggedRecipeName === recipe.name}
+              justSavedPrep={savedPrepName === recipe.name}
               onLog={() => triggerLog(recipe)}
+              onSavePrep={
+                onSaveToPrep ? () => triggerSavePrep(recipe) : undefined
+              }
             />
           ))}
         </div>
       )}
 
-      {/* SUB-MODE 2: MARKET SHOPPING LIST WITH ESTIMATED PRICES + COOKING IDEAS */}
+      {/* SUB-MODE 2: MARKET SHOPPING LIST WITH ESTIMATED PRICES + EXACT-GRAM GOAL RECIPES */}
       {subMode === "market" && (
         <div className="space-y-3.5">
           <Card className="bg-[var(--app-surface-elevated)] py-4">
@@ -330,13 +407,13 @@ export function KitchenAiPanel({
               <div>
                 <h2 className="text-sm font-bold text-[var(--app-ink)]">
                   {isFr
-                    ? "Liste de courses & Idées recettes IA"
-                    : "AI Market List, Estimated Prices & Recipes"}
+                    ? "Liste de courses & Repas calibrés IA"
+                    : "AI Market List, Estimated Prices & Goal Meals"}
                 </h2>
-                <p className="mt-0.5 text-xs text-[var(--app-ink-muted)]">
+                <p className="mt-0.5 text-xs text-[var(--app-ink-muted)] tabular-nums">
                   {isFr
-                    ? "Quoi acheter au supermarché et comment le cuisiner pour vos macros."
-                    : "What to buy at the market with estimated prices and easy ways to cook it."}
+                    ? `Repas pesés au gramme près pour vos objectifs (${safeDailyKcal} kcal · ${safeDailyProtein}g P · ${primaryGoal}).`
+                    : `Exact gram portions calibrated to your goals (${safeDailyKcal} kcal · ${safeDailyProtein}g P · ${primaryGoal}).`}
                 </p>
               </div>
 
@@ -363,7 +440,10 @@ export function KitchenAiPanel({
                   [
                     { id: "budget", label: isFr ? "Éco" : "Budget" },
                     { id: "balanced", label: isFr ? "Équilibré" : "Balanced" },
-                    { id: "high-protein", label: isFr ? "Protéiné" : "High-Protein" },
+                    {
+                      id: "high-protein",
+                      label: isFr ? "Protéiné" : "High-Protein",
+                    },
                   ] as const
                 ).map((tier) => (
                   <button
@@ -391,12 +471,16 @@ export function KitchenAiPanel({
                 {loadingMarket ? (
                   <>
                     <Loader2 className="size-4 animate-spin" />
-                    {isFr ? "Calcul de votre panier..." : "Estimating basket & recipes..."}
+                    {isFr
+                      ? "Calcul de votre panier..."
+                      : "Estimating basket & recipes..."}
                   </>
                 ) : (
                   <>
                     <ShoppingBasket className="size-4" />
-                    {isFr ? "Générer ma liste & recettes" : "Generate Shopping List & Recipes"}
+                    {isFr
+                      ? "Générer ma liste & recettes"
+                      : "Generate Shopping List & Recipes"}
                   </>
                 )}
               </Button>
@@ -414,7 +498,8 @@ export function KitchenAiPanel({
               <CardContent className="space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold text-[var(--app-ink)]">
-                    {isFr ? "Panier estimé" : "Market Basket"} ({shoppingList.length})
+                    {isFr ? "Panier estimé" : "Market Basket"} (
+                    {shoppingList.length})
                   </h3>
                   {estimatedTotal !== null && (
                     <span className="rounded-full bg-[#F97316]/15 px-3 py-1 text-xs font-bold text-[#F97316] tabular-nums">
@@ -478,9 +563,15 @@ export function KitchenAiPanel({
             <RecipeCard
               key={recipe.name}
               recipe={recipe}
+              dailyCalories={safeDailyKcal}
+              dailyProtein={safeDailyProtein}
               isFr={isFr}
               justLogged={loggedRecipeName === recipe.name}
+              justSavedPrep={savedPrepName === recipe.name}
               onLog={() => triggerLog(recipe)}
+              onSavePrep={
+                onSaveToPrep ? () => triggerSavePrep(recipe) : undefined
+              }
             />
           ))}
         </div>
@@ -489,26 +580,41 @@ export function KitchenAiPanel({
   );
 }
 
-function RecipeCard({
+export function RecipeCard({
   recipe,
+  dailyCalories,
+  dailyProtein,
   isFr,
   justLogged,
+  justSavedPrep,
   onLog,
+  onSavePrep,
 }: {
   recipe: KitchenRecipeIdea;
+  dailyCalories: number;
+  dailyProtein: number;
   isFr: boolean;
   justLogged: boolean;
+  justSavedPrep: boolean;
   onLog: () => void;
+  onSavePrep?: () => void;
 }) {
+  const kcalPct = Math.round(
+    (recipe.calories / Math.max(1, dailyCalories)) * 100
+  );
+  const protPct = Math.round(
+    (recipe.protein / Math.max(1, dailyProtein)) * 100
+  );
+
   return (
     <Card className="bg-[var(--app-surface-elevated)] py-4">
-      <CardContent className="space-y-2.5">
+      <CardContent className="space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <p className="text-sm font-bold text-[var(--app-ink)]">
               {recipe.name}
             </p>
-            <p className="mt-0.5 flex items-center gap-2 text-[11px] font-semibold text-[var(--app-ink-muted)] tabular-nums">
+            <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[var(--app-ink-muted)] tabular-nums">
               <span className="text-[#F97316]">{recipe.calories} kcal</span>
               <span>· {recipe.protein}g P</span>
               <span>· {recipe.carbs}g C</span>
@@ -519,28 +625,100 @@ function RecipeCard({
               </span>
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onLog}
-            className={`flex h-9 shrink-0 items-center gap-1 rounded-xl px-3 text-xs font-bold transition-colors ${
-              justLogged
-                ? "bg-[#22C55E] text-white"
-                : "bg-[#F97316] text-white hover:bg-[#EA580C]"
-            }`}
-          >
-            {justLogged ? (
-              <>
-                <Check className="size-3.5" />
-                {isFr ? "Ajouté" : "Logged"}
-              </>
-            ) : (
-              <>
-                <Plus className="size-3.5" />
-                {isFr ? "Logger" : "Log"}
-              </>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onSavePrep && (
+              <button
+                type="button"
+                onClick={onSavePrep}
+                aria-label={
+                  isFr
+                    ? `Enregistrer ${recipe.name} en meal prep`
+                    : `Save ${recipe.name} to Meal Prep`
+                }
+                className={`flex size-9 items-center justify-center rounded-xl transition-colors ${
+                  justSavedPrep
+                    ? "bg-[#22C55E] text-white"
+                    : "bg-[var(--app-surface)] text-[var(--app-ink-muted)] hover:text-[#F97316]"
+                }`}
+              >
+                {justSavedPrep ? (
+                  <Check className="size-3.5" />
+                ) : (
+                  <Bookmark className="size-3.5" />
+                )}
+              </button>
             )}
-          </button>
+            <button
+              type="button"
+              onClick={onLog}
+              className={`flex h-9 items-center gap-1 rounded-xl px-3 text-xs font-bold transition-colors ${
+                justLogged
+                  ? "bg-[#22C55E] text-white"
+                  : "bg-[#F97316] text-white hover:bg-[#EA580C]"
+              }`}
+            >
+              {justLogged ? (
+                <>
+                  <Check className="size-3.5" />
+                  {isFr ? "Ajouté" : "Logged"}
+                </>
+              ) : (
+                <>
+                  <Plus className="size-3.5" />
+                  {isFr ? "Logger" : "Log"}
+                </>
+              )}
+            </button>
+          </div>
         </div>
+
+        {/* Goal Correlation Indicator */}
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-[var(--app-surface)] px-3 py-1.5 text-[11px] font-semibold text-[var(--app-ink-muted)] tabular-nums">
+          <Target className="size-3.5 shrink-0 text-[#2563EB]" />
+          <span className="text-[var(--app-ink)]">
+            {kcalPct}% {isFr ? "kcal/jour" : "daily kcal"} · {protPct}%{" "}
+            {isFr ? "protéines" : "protein"}
+          </span>
+          {recipe.goal_fit_summary && (
+            <span className="text-[var(--app-ink-muted)]">
+              — {recipe.goal_fit_summary}
+            </span>
+          )}
+        </div>
+
+        {/* Exact Ingredient Grams Breakdown */}
+        {recipe.ingredients && recipe.ingredients.length > 0 ? (
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--app-ink-muted)]">
+              {isFr ? "Ingrédients & Grammes" : "Ingredients & Portions"}
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {recipe.ingredients.map((ing, idx) => (
+                <span
+                  key={`${ing.name}-${idx}`}
+                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--app-ink)] tabular-nums"
+                >
+                  <span>{ing.name}</span>
+                  <span className="font-bold text-[#F97316]">
+                    {ing.amount_label || `${ing.grams}g`}
+                  </span>
+                </span>
+              ))}
+            </div>
+          </div>
+        ) : recipe.ingredients_used && recipe.ingredients_used.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {recipe.ingredients_used.map((label, idx) => (
+              <span
+                key={`${label}-${idx}`}
+                className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--app-ink)]"
+              >
+                {label}
+              </span>
+            ))}
+          </div>
+        ) : null}
 
         {recipe.steps.length > 0 && (
           <ol className="list-decimal space-y-1 pl-4 text-xs leading-relaxed text-[var(--app-ink-muted)]">
