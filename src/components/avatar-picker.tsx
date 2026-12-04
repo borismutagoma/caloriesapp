@@ -13,6 +13,48 @@ interface AvatarPickerProps {
   compact?: boolean;
 }
 
+async function readAndCompressAvatar(file: File): Promise<string> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error("Could not read image file."));
+    };
+    reader.onerror = () => reject(new Error("Could not read image file."));
+    reader.readAsDataURL(file);
+  });
+
+  if (typeof window === "undefined") return rawDataUrl;
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Image decode failed"));
+      el.src = rawDataUrl;
+    });
+
+    const maxSize = 256;
+    const scale = Math.min(1, maxSize / Math.max(img.width, img.height));
+    const width = Math.max(1, Math.round(img.width * scale));
+    const height = Math.max(1, Math.round(img.height * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return rawDataUrl;
+
+    ctx.drawImage(img, 0, 0, width, height);
+    const compressed = canvas.toDataURL("image/jpeg", 0.8);
+    return compressed && compressed.length < rawDataUrl.length
+      ? compressed
+      : rawDataUrl;
+  } catch {
+    return rawDataUrl;
+  }
+}
+
 /**
  * Reusable Avatar Picker matching Figma 10:2960 ("Select your Avatar"):
  * 3D character carousel with glowing orange gradient active squircle +
@@ -51,7 +93,7 @@ export function AvatarPicker({
     onSelect(PRESET_AVATARS[wrapped].src);
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -62,18 +104,15 @@ export function AvatarPicker({
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setUploadError(null);
-        onSelect(reader.result);
-      }
-    };
-    reader.onerror = () => {
+    try {
+      const dataUrl = await readAndCompressAvatar(file);
+      setUploadError(null);
+      onSelect(dataUrl);
+    } catch {
       setUploadError("Could not read image file. Please try another photo.");
-    };
-    reader.readAsDataURL(file);
-    e.target.value = "";
+    } finally {
+      e.target.value = "";
+    }
   };
 
   const centerAvatar = PRESET_AVATARS[activeIdx];

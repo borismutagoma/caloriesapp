@@ -23,6 +23,10 @@ create table if not exists public.profiles (
   meal_split_advice text not null default '',
   ai_rationale text not null default '',
   onboarding_completed boolean not null default false,
+  app_theme text,
+  custom_avatar_url text,
+  weight_unit text,
+  hydration_goal_ml integer,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -31,6 +35,10 @@ create table if not exists public.profiles (
 alter table public.profiles add column if not exists meal_frequency text not null default '3 Classic Meals';
 alter table public.profiles add column if not exists sleep_hours text not null default '7–8 hrs (Optimal)';
 alter table public.profiles add column if not exists meal_split_advice text not null default '';
+alter table public.profiles add column if not exists app_theme text;
+alter table public.profiles add column if not exists custom_avatar_url text;
+alter table public.profiles add column if not exists weight_unit text;
+alter table public.profiles add column if not exists hydration_goal_ml integer;
 
 -- ============================================================================
 -- 2. MEAL LOGS TABLE

@@ -11,6 +11,15 @@ import React, {
 } from "react";
 import type { User } from "@supabase/supabase-js";
 import {
+  DEFAULT_HYDRATION_GOAL_ML,
+  DEFAULT_USER_PREFS,
+  type UserPrefs,
+  buildAuthMetadataPrefs,
+  clampHydrationGoalMl,
+  mergeSyncedPrefs,
+  sanitizeUserPrefs,
+} from "@/lib/account-prefs";
+import {
   computeWeightSeries,
   EMPTY_GOALS,
   EMPTY_USER_PROFILE,
@@ -46,7 +55,6 @@ const USER_PRESETS_PREFIX = "caloriepulse_presets_v1_";
 const USER_PREFS_PREFIX = "caloriepulse_prefs_v1_";
 const USER_HYDRATION_PREFIX = "caloriepulse_hydration_v1_";
 const KNOWN_USER_KEY = "caloriepulse_known_user_v1";
-const DEFAULT_HYDRATION_GOAL_ML = 2000;
 
 interface PersistedState {
   meals: MealEntry[];
@@ -248,58 +256,19 @@ function writeUserPresets(userId: string, nextPresets: MealPreset[]): void {
   }
 }
 
-interface UserPrefs {
-  weightUnit: WeightUnit;
-  hydrationGoalMl: number;
-  theme: AppTheme;
-  customAvatarUrl: string | null;
-}
-
-function readUserPrefs(scopeKey: string): UserPrefs {
+function readUserPrefs(scopeKey: string): UserPrefs | null {
   if (typeof window === "undefined") {
-    return {
-      weightUnit: "kg",
-      hydrationGoalMl: DEFAULT_HYDRATION_GOAL_ML,
-      theme: "light",
-      customAvatarUrl: null,
-    };
+    return null;
   }
   try {
     const raw = window.localStorage.getItem(`${USER_PREFS_PREFIX}${scopeKey}`);
     if (!raw) {
-      return {
-        weightUnit: "kg",
-        hydrationGoalMl: DEFAULT_HYDRATION_GOAL_ML,
-        theme: "light",
-        customAvatarUrl: null,
-      };
+      return null;
     }
     const parsed = JSON.parse(raw) as Partial<UserPrefs>;
-    const validTheme: AppTheme =
-      parsed.theme === "dark" || parsed.theme === "midnight"
-        ? parsed.theme
-        : "light";
-    return {
-      weightUnit: parsed.weightUnit === "lbs" ? "lbs" : "kg",
-      hydrationGoalMl:
-        typeof parsed.hydrationGoalMl === "number" &&
-        parsed.hydrationGoalMl >= 500
-          ? Math.min(6000, Math.round(parsed.hydrationGoalMl))
-          : DEFAULT_HYDRATION_GOAL_ML,
-      theme: validTheme,
-      customAvatarUrl:
-        typeof parsed.customAvatarUrl === "string" &&
-        parsed.customAvatarUrl.trim().length > 0
-          ? parsed.customAvatarUrl
-          : null,
-    };
+    return sanitizeUserPrefs(parsed);
   } catch {
-    return {
-      weightUnit: "kg",
-      hydrationGoalMl: DEFAULT_HYDRATION_GOAL_ML,
-      theme: "light",
-      customAvatarUrl: null,
-    };
+    return null;
   }
 }
 
@@ -437,11 +406,81 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
   const weightsRef = useRef<WeightEntry[]>([]);
   const userProfileRef = useRef<UserProfile>(EMPTY_USER_PROFILE);
   const aiRecRef = useRef<AiGoalRecommendation | null>(null);
+  const prefsRef = useRef<UserPrefs>({ ...DEFAULT_USER_PREFS });
 
   authUserRef.current = authUser;
   weightsRef.current = weights;
   userProfileRef.current = userProfile;
   aiRecRef.current = aiRecommendation;
+
+  const applyPrefsState = useCallback(
+    (nextPrefs: UserPrefs, scopeKey: string) => {
+      const sanitized = sanitizeUserPrefs(nextPrefs);
+      prefsRef.current = sanitized;
+      setWeightUnitState(sanitized.weightUnit);
+      setHydrationGoalMl(sanitized.hydrationGoalMl);
+      setThemeState(sanitized.theme);
+      setCustomAvatarState(sanitized.customAvatarUrl);
+      writeUserPrefs(scopeKey, sanitized);
+    },
+    []
+  );
+
+  const persistPrefsToSupabase = useCallback(
+    async (userId: string, nextPrefs: UserPrefs) => {
+      const supabase = getSupabaseBrowserClient();
+      if (!supabase) return;
+
+      const sanitized = sanitizeUserPrefs(nextPrefs);
+
+      // 1. Always sync compact prefs to Supabase Auth user_metadata (instant cross-device sync, zero SQL required)
+      try {
+        if (typeof supabase.auth.updateUser === "function") {
+          const { error: authErr } = await supabase.auth.updateUser({
+            data: {
+              caloriepulse_prefs: buildAuthMetadataPrefs(sanitized),
+            },
+          });
+          if (authErr) {
+            console.error(
+              "Supabase auth preferences sync error:",
+              authErr.message
+            );
+          }
+        }
+      } catch (err) {
+        console.error("Supabase auth preferences sync failed:", err);
+      }
+
+      // 2. Also sync full prefs (including custom uploaded avatar data URLs) to public.profiles
+      //    Gracefully ignores missing-column errors if the optional SQL migration hasn't been applied yet.
+      try {
+        const { error: profileErr } = await supabase
+          .from("profiles")
+          .update({
+            app_theme: sanitized.theme,
+            custom_avatar_url: sanitized.customAvatarUrl,
+            weight_unit: sanitized.weightUnit,
+            hydration_goal_ml: sanitized.hydrationGoalMl,
+          })
+          .eq("id", userId);
+
+        if (
+          profileErr &&
+          !profileErr.message.includes("column") &&
+          !profileErr.message.includes("schema cache")
+        ) {
+          console.error(
+            "Supabase profile preferences sync error:",
+            profileErr.message
+          );
+        }
+      } catch (err) {
+        console.error("Supabase profile preferences sync failed:", err);
+      }
+    },
+    []
+  );
 
   const persistProfileToSupabase = useCallback(
     async (
@@ -496,17 +535,22 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
       setMeals([]);
       setWeights([]);
       setPresets(readUserPresets(user.id));
-      const prefs = readUserPrefs(user.id);
-      setWeightUnitState(prefs.weightUnit);
-      setHydrationGoalMl(prefs.hydrationGoalMl);
-      setThemeState(prefs.theme);
-      setCustomAvatarState(prefs.customAvatarUrl);
+      const localUserPrefs = readUserPrefs(user.id);
+      const pendingPlan = readPendingPlan();
+      const onboardingLocalPrefs = pendingPlan ? readUserPrefs("local") : null;
+
+      // Apply immediate merge from Auth user_metadata + local cache before network queries resolve
+      const initialMerge = mergeSyncedPrefs({
+        userMetadata: user.user_metadata,
+        localPrefs: localUserPrefs,
+        onboardingLocalPrefs,
+      });
+      applyPrefsState(initialMerge.prefs, user.id);
       setHydrationMl(readDailyHydration(user.id, getTodayIsoDate()));
 
       if (!supabase) return;
 
       const todayIso = getTodayIsoDate();
-      const pendingPlan = readPendingPlan();
 
       if (pendingPlan) {
         clearPendingPlan();
@@ -547,7 +591,7 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      const [profileRes, mealsRes, weightsRes] = await Promise.all([
+      const [profileRes, mealsRes, weightsRes, freshUserRes] = await Promise.all([
         supabase.from("profiles").select("*").eq("id", user.id).maybeSingle(),
         supabase
           .from("meal_logs")
@@ -561,7 +605,23 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
           .eq("user_id", user.id)
           .order("date", { ascending: true })
           .limit(30),
+        typeof supabase.auth.getUser === "function"
+          ? supabase.auth.getUser().catch(() => ({ data: { user: null } }))
+          : Promise.resolve({ data: { user: null } }),
       ]);
+
+      const freshMetadata =
+        freshUserRes?.data?.user?.user_metadata ?? user.user_metadata;
+      const syncedPrefsResult = mergeSyncedPrefs({
+        profileRow: (profileRes.data as Record<string, unknown> | null) ?? null,
+        userMetadata: freshMetadata,
+        localPrefs: localUserPrefs,
+        onboardingLocalPrefs,
+      });
+      applyPrefsState(syncedPrefsResult.prefs, user.id);
+      if (syncedPrefsResult.shouldBackfillCloud || Boolean(pendingPlan)) {
+        void persistPrefsToSupabase(user.id, syncedPrefsResult.prefs);
+      }
 
       if (!pendingPlan) {
         if (profileRes.data) {
@@ -693,7 +753,7 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
         setWeights([]);
       }
     },
-    [persistProfileToSupabase]
+    [applyPrefsState, persistPrefsToSupabase, persistProfileToSupabase]
   );
 
   // Initial hydration
@@ -715,11 +775,8 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
             setAiRecommendation(saved.aiRecommendation);
           }
         }
-        const localPrefs = readUserPrefs("local");
-        setWeightUnitState(localPrefs.weightUnit);
-        setHydrationGoalMl(localPrefs.hydrationGoalMl);
-        setThemeState(localPrefs.theme);
-        setCustomAvatarState(localPrefs.customAvatarUrl);
+        const localPrefs = readUserPrefs("local") ?? DEFAULT_USER_PREFS;
+        applyPrefsState(localPrefs, "local");
         setHydrationMl(readDailyHydration("local", getTodayIsoDate()));
       }
 
@@ -768,6 +825,11 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
         setUserProfile(EMPTY_USER_PROFILE);
         setAiRecommendation(null);
         setIsRedoingOnboarding(false);
+        prefsRef.current = { ...DEFAULT_USER_PREFS };
+        setWeightUnitState(DEFAULT_USER_PREFS.weightUnit);
+        setHydrationGoalMl(DEFAULT_USER_PREFS.hydrationGoalMl);
+        setThemeState(DEFAULT_USER_PREFS.theme);
+        setCustomAvatarState(null);
       }
     });
 
@@ -794,7 +856,7 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
       authSub?.data.subscription.unsubscribe();
       window.removeEventListener("storage", handleStorage);
     };
-  }, [supabaseReady, syncAuthenticatedUser]);
+  }, [applyPrefsState, supabaseReady, syncAuthenticatedUser]);
 
   useEffect(() => {
     if (!hasHydratedRef.current) return;
@@ -876,49 +938,36 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
     }
   }, [theme]);
 
+  const updateUserPrefs = useCallback(
+    (patch: Partial<UserPrefs>) => {
+      const user = authUserRef.current;
+      const scope = user?.id ?? "local";
+      const nextPrefs = sanitizeUserPrefs({
+        ...prefsRef.current,
+        ...patch,
+      });
+      applyPrefsState(nextPrefs, scope);
+      if (user) {
+        void persistPrefsToSupabase(user.id, nextPrefs);
+      }
+    },
+    [applyPrefsState, persistPrefsToSupabase]
+  );
+
   const updateHydrationGoal = (goalMl: number) => {
-    const clamped = Math.min(6000, Math.max(500, Math.round(goalMl)));
-    const scope = authUserRef.current?.id ?? "local";
-    setHydrationGoalMl(clamped);
-    writeUserPrefs(scope, {
-      weightUnit,
-      hydrationGoalMl: clamped,
-      theme,
-      customAvatarUrl,
-    });
+    updateUserPrefs({ hydrationGoalMl: clampHydrationGoalMl(goalMl) });
   };
 
   const setWeightUnit = (unit: WeightUnit) => {
-    const scope = authUserRef.current?.id ?? "local";
-    setWeightUnitState(unit);
-    writeUserPrefs(scope, {
-      weightUnit: unit,
-      hydrationGoalMl,
-      theme,
-      customAvatarUrl,
-    });
+    updateUserPrefs({ weightUnit: unit });
   };
 
   const setTheme = (nextTheme: AppTheme) => {
-    const scope = authUserRef.current?.id ?? "local";
-    setThemeState(nextTheme);
-    writeUserPrefs(scope, {
-      weightUnit,
-      hydrationGoalMl,
-      theme: nextTheme,
-      customAvatarUrl,
-    });
+    updateUserPrefs({ theme: nextTheme });
   };
 
   const setCustomAvatar = (url: string | null) => {
-    const scope = authUserRef.current?.id ?? "local";
-    setCustomAvatarState(url);
-    writeUserPrefs(scope, {
-      weightUnit,
-      hydrationGoalMl,
-      theme,
-      customAvatarUrl: url,
-    });
+    updateUserPrefs({ customAvatarUrl: url });
   };
 
   const effectiveAvatarUrl = customAvatarUrl || authUser?.avatarUrl || null;
@@ -1152,7 +1201,9 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
 
     const user = authUserRef.current;
     if (user) {
-      void persistProfileToSupabase(user.id, nextProfile, nextGoals, rec);
+      void persistProfileToSupabase(user.id, nextProfile, nextGoals, rec).then(
+        () => persistPrefsToSupabase(user.id, prefsRef.current)
+      );
     }
   };
 
@@ -1253,6 +1304,11 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
     setAiRecommendation(null);
     setUserProfile(EMPTY_USER_PROFILE);
     setHydrationMl(0);
+    prefsRef.current = { ...DEFAULT_USER_PREFS };
+    setWeightUnitState(DEFAULT_USER_PREFS.weightUnit);
+    setHydrationGoalMl(DEFAULT_USER_PREFS.hydrationGoalMl);
+    setThemeState(DEFAULT_USER_PREFS.theme);
+    setCustomAvatarState(null);
   };
 
   const resetOnboarding = () => {
