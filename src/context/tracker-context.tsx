@@ -518,6 +518,19 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
 
       if (error) {
         console.error("Supabase profile sync error:", error.message);
+      } else if (profile.gender === "male" || profile.gender === "female") {
+        // Persist optional gender column separately so pre-migration schemas never fail core profile sync
+        const { error: genderErr } = await supabase
+          .from("profiles")
+          .update({ gender: profile.gender })
+          .eq("id", userId);
+        if (
+          genderErr &&
+          !genderErr.message.includes("column") &&
+          !genderErr.message.includes("schema cache")
+        ) {
+          console.error("Supabase gender sync error:", genderErr.message);
+        }
       }
     },
     []
@@ -626,7 +639,12 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
       if (!pendingPlan) {
         if (profileRes.data) {
           const row = profileRes.data;
+          const loadedGender =
+            row.gender === "male" || row.gender === "female"
+              ? row.gender
+              : undefined;
           const loadedProfile: UserProfile = {
+            ...(loadedGender ? { gender: loadedGender } : {}),
             age: Number(row.age ?? 0),
             heightCm: Number(row.height_cm ?? 0),
             currentWeightKg: Number(row.current_weight_kg ?? 0),
@@ -654,6 +672,9 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
           if (row.ai_rationale || row.meal_split_advice) {
             setAiRecommendation({
               extracted_profile: {
+                ...(loadedProfile.gender
+                  ? { gender: loadedProfile.gender }
+                  : {}),
                 age: loadedProfile.age,
                 heightCm: loadedProfile.heightCm,
                 currentWeightKg: loadedProfile.currentWeightKg,

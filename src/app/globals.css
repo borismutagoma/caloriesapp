@@ -239,3 +239,11 @@ html.theme-midnight {
 .animate-confetti-sparkle {
   animation: confettiSparkle 1.35s ease-out infinite;
 }
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

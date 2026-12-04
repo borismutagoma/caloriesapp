@@ -6,6 +6,7 @@
 -- ============================================================================
 create table if not exists public.profiles (
   id uuid primary key references auth.users (id) on delete cascade,
+  gender text check (gender in ('male', 'female')),
   age integer not null default 28,
   height_cm integer not null default 178,
   current_weight_kg numeric(5, 1) not null default 79.2,
@@ -35,6 +36,7 @@ create table if not exists public.profiles (
 alter table public.profiles add column if not exists meal_frequency text not null default '3 Classic Meals';
 alter table public.profiles add column if not exists sleep_hours text not null default '7–8 hrs (Optimal)';
 alter table public.profiles add column if not exists meal_split_advice text not null default '';
+alter table public.profiles add column if not exists gender text;
 alter table public.profiles add column if not exists app_theme text;
 alter table public.profiles add column if not exists custom_avatar_url text;
 alter table public.profiles add column if not exists weight_unit text;

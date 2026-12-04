@@ -182,6 +182,7 @@ describe("computeWeightSeries", () => {
 describe("canAdvanceGuidedStep (no prefilled or auto-selected defaults)", () => {
   const blankState = {
     primaryGoal: null,
+    gender: null,
     age: "",
     heightCm: "",
     currentWeight: "",
@@ -191,18 +192,20 @@ describe("canAdvanceGuidedStep (no prefilled or auto-selected defaults)", () => 
     sleepHours: "",
   };
 
-  it("blocks advancing on steps 1..5 while blank/unselected and allows optional step 6 avatar", () => {
+  it("blocks advancing on steps 1..6 while blank/unselected and allows optional step 7 avatar", () => {
     expect(canAdvanceGuidedStep(1, blankState)).toBe(false);
     expect(canAdvanceGuidedStep(2, blankState)).toBe(false);
     expect(canAdvanceGuidedStep(3, blankState)).toBe(false);
     expect(canAdvanceGuidedStep(4, blankState)).toBe(false);
     expect(canAdvanceGuidedStep(5, blankState)).toBe(false);
-    expect(canAdvanceGuidedStep(6, blankState)).toBe(true);
+    expect(canAdvanceGuidedStep(6, blankState)).toBe(false);
+    expect(canAdvanceGuidedStep(7, blankState)).toBe(true);
   });
 
-  it("allows advancing across all 6 steps once valid choices and metrics are entered", () => {
+  it("allows advancing across all 7 steps once valid choices (including gender) and metrics are entered", () => {
     const filled = {
       primaryGoal: "cut" as const,
+      gender: "female" as const,
       age: "25",
       heightCm: "180",
       currentWeight: "80",
@@ -218,6 +221,7 @@ describe("canAdvanceGuidedStep (no prefilled or auto-selected defaults)", () => 
     expect(canAdvanceGuidedStep(4, filled)).toBe(true);
     expect(canAdvanceGuidedStep(5, filled)).toBe(true);
     expect(canAdvanceGuidedStep(6, filled)).toBe(true);
+    expect(canAdvanceGuidedStep(7, filled)).toBe(true);
   });
 });
 

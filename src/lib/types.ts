@@ -2,6 +2,8 @@ export type MealCategory = "Breakfast" | "Lunch" | "Dinner" | "Snack";
 
 export type PrimaryGoal = "cut" | "maintain" | "bulk";
 
+export type Gender = "male" | "female";
+
 export type WeightUnit = "kg" | "lbs";
 
 export type AppTheme = "light" | "dark" | "midnight";
@@ -64,6 +66,7 @@ export interface UserGoals {
 }
 
 export interface UserProfile {
+  gender?: Gender;
   age: number;
   heightCm: number;
   currentWeightKg: number;

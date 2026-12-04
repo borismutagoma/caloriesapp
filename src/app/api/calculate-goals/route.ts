@@ -5,20 +5,23 @@ import {
   generateGeminiJson,
   type ClassifiedGeminiError,
 } from "@/lib/gemini-client";
-import type { PrimaryGoal } from "@/lib/types";
+import type { Gender, PrimaryGoal } from "@/lib/types";
 
 const GUIDED_PROMPT = `You are an expert sports nutritionist and evidence-based calorie & macro coach.
-Given the user's structured biometrics, training frequency, meal preference, and typical sleep duration, return status="complete" with realistic, safe daily nutrition targets.
+Given the user's structured biometrics (including biological sex/gender), training frequency, meal preference, and typical sleep duration, return status="complete" with realistic, safe daily nutrition targets.
 
 Guidelines:
-- Estimate TDEE using Mifflin-St Jeor BMR and a realistic activity multiplier matching their training frequency.
+- Estimate BMR using the exact gender-specific Mifflin-St Jeor formula:
+  * Male:   BMR = 10 * weight_kg + 6.25 * height_cm - 5 * age + 5
+  * Female: BMR = 10 * weight_kg + 6.25 * height_cm - 5 * age - 161
+  Then multiply BMR by a realistic activity multiplier matching their training frequency to compute TDEE.
 - Factor sleep duration into recovery and hunger regulation (e.g., if sleep is Under 6 hrs or 6–7 hrs, avoid overly aggressive calorie deficits and keep protein high for satiety and recovery).
 - For "cut" (Lose Fat / Lean Out): sustainable 300–500 kcal deficit (~ -0.3 to -0.5 kg/week).
 - For "maintain" (Body Recomposition): near maintenance or gentle -100 to -200 kcal recomp target with high protein (~0.0 to -0.15 kg/week).
 - For "bulk" (Build Muscle / Bulk): controlled 200–350 kcal surplus (~ +0.2 to +0.35 kg/week).
-- Protein: ~1.8–2.2 g/kg to preserve/build lean mass. Fat: ~0.7–1.0 g/kg (at least 50g). Allocate remaining calories to carbs so (protein*4 + carbs*4 + fat*9) ≈ daily_calories.
+- Protein: ~1.8–2.2 g/kg to preserve/build lean mass. Fat: ~0.7–1.0 g/kg (at least 45g for females, 50g for males). Allocate remaining calories to carbs so (protein*4 + carbs*4 + fat*9) ≈ daily_calories.
 - "meal_split_advice": 1 concise practical sentence tailored to their preferred meal frequency (e.g., "Split into 3 balanced ~700 kcal meals with ~55g protein each for steady energy.").
-- "ai_rationale": 2–3 crisp, encouraging sentences referencing their routine, goal, and sleep recovery (max ~45 words).`;
+- "ai_rationale": 2–3 crisp, encouraging sentences referencing their biometrics, routine, goal, and sleep recovery (max ~45 words).`;
 
 const CONVERSATIONAL_PROMPT = `You are a smart, concise nutrition onboarding coach for CaloriePulse.
 Analyze the user's free-text/voice conversation below.
@@ -29,14 +32,23 @@ FIRST, check whether the user has provided the core information needed to calcul
 3. Current weight (kg or lbs)
 4. Primary goal OR target weight (e.g. lose fat, recomp, bulk, or target kg/lbs)
 5. Activity / training level (e.g. desk job, gym 3x/wk, runner, football)
+(Also extract biological sex/gender — "male" or "female" — whenever mentioned to apply the exact Mifflin-St Jeor BMR formula.)
 
 DECISION RULE:
 - If 2 or more of those core items are missing, OR if height + current weight are missing (for example, the user only said "I want to lose weight and get defined"):
-  Return status="needs_info", a single friendly, concise "follow_up_question" asking for ALL missing items in one short sentence (e.g. "Got it! What's your age, height, current weight, and how often do you train each week?"), and a "missing_fields" array naming the missing items (e.g. ["Age", "Height", "Current weight", "Activity level"]).
+  Return status="needs_info", a single friendly, concise "follow_up_question" asking for ALL missing items in one short sentence (e.g. "Got it! What's your gender, age, height, current weight, and how often do you train each week?"), and a "missing_fields" array naming the missing items (e.g. ["Gender", "Age", "Height", "Current weight", "Activity level"]).
 - If the core biometrics, goal, and activity ARE present (even if meal frequency or sleep weren't explicitly mentioned — infer sensible defaults like "3 Classic Meals" and "7–8 hrs (Optimal)" if omitted):
   Return status="complete" with full extracted_profile (converting imperial lbs/ft-in accurately to metric kg/cm), daily_calories, protein_g, carbs_g, fat_g, estimated_weekly_change_kg, meal_split_advice (1 concise sentence), and ai_rationale (2–3 sentences, max ~45 words).
 
-Never recommend unsafe extremes (keep daily_calories between 1300 and 4500).`;
+Never recommend unsafe extremes (keep daily_calories between 1200 and 4500).`;
+
+function normalizeGender(val: unknown): Gender | undefined {
+  if (typeof val !== "string") return undefined;
+  const lower = val.trim().toLowerCase();
+  if (lower === "female" || lower === "woman" || lower === "f") return "female";
+  if (lower === "male" || lower === "man" || lower === "m") return "male";
+  return undefined;
+}
 
 function normalizePrimaryGoal(val: unknown): PrimaryGoal {
   if (typeof val !== "string") return "cut";
@@ -76,6 +88,7 @@ export async function POST(request: Request) {
     const body = (await request.json().catch(() => null)) as {
       mode?: "form" | "text" | "guided" | "fast";
       profile?: {
+        gender?: string;
         age?: number;
         heightCm?: number;
         currentWeightKg?: number;
@@ -87,6 +100,7 @@ export async function POST(request: Request) {
         dietaryNotes?: string;
       };
       // Backward-compatible flat fields
+      gender?: string;
       age?: number;
       heightCm?: number;
       currentWeightKg?: number;
@@ -116,6 +130,7 @@ export async function POST(request: Request) {
       typeof body.heightCm === "number" ||
       typeof body.currentWeightKg === "number"
         ? {
+            gender: body.gender,
             age: body.age,
             heightCm: body.heightCm,
             currentWeightKg: body.currentWeightKg,
@@ -161,6 +176,7 @@ export async function POST(request: Request) {
 
 Structured user profile:
 - Primary Goal: ${p.primaryGoal ?? "cut"}
+- Gender / Biological Sex: ${normalizeGender(p.gender) === "female" ? "Female (Mifflin-St Jeor -161)" : normalizeGender(p.gender) === "male" ? "Male (Mifflin-St Jeor +5)" : "Not specified"}
 - Age: ${p.age ?? 28} years
 - Height: ${p.heightCm ?? 178} cm
 - Current Weight: ${p.currentWeightKg ?? 79.2} kg
@@ -213,6 +229,10 @@ Structured user profile:
             extracted_profile: {
               type: Type.OBJECT,
               properties: {
+                gender: {
+                  type: Type.STRING,
+                  enum: ["male", "female"],
+                },
                 age: { type: Type.NUMBER },
                 heightCm: { type: Type.NUMBER },
                 currentWeightKg: { type: Type.NUMBER },
@@ -303,9 +323,13 @@ Structured user profile:
     const dailyCalories = Math.round(num(parsed.daily_calories, 2150, 1200, 4800));
     const proteinG = Math.round(num(parsed.protein_g, 160, 50, 320));
 
+    const resolvedGender =
+      normalizeGender(ep.gender) ?? normalizeGender(resolvedProfile?.gender);
+
     return NextResponse.json({
       status: "complete",
       extracted_profile: {
+        ...(resolvedGender ? { gender: resolvedGender } : {}),
         age: Math.round(num(ep.age, resolvedProfile?.age ?? 28, 14, 100)),
         heightCm: Math.round(
           num(ep.heightCm, resolvedProfile?.heightCm ?? 178, 120, 230)

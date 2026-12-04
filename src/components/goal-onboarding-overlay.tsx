@@ -46,9 +46,33 @@ import {
 } from "@/lib/nutrition-utils";
 import type {
   AiGoalRecommendation,
+  Gender,
   PrimaryGoal,
   WeightUnit,
 } from "@/lib/types";
+
+type GuidedStep = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+const TOTAL_ASSESSMENT_STEPS = 7;
+
+const GENDER_CARDS: Array<{
+  id: Gender;
+  title: string;
+  subtitle: string;
+  symbol: string;
+}> = [
+  {
+    id: "male",
+    title: "Male",
+    subtitle: "Uses male metabolic baseline (Mifflin-St Jeor +5)",
+    symbol: "♂",
+  },
+  {
+    id: "female",
+    title: "Female",
+    subtitle: "Uses female metabolic baseline (Mifflin-St Jeor −161)",
+    symbol: "♀",
+  },
+];
 
 type ScreenMode = "choose" | "guided" | "fast-ai" | "blueprint" | "auth";
 type AuthIntent = "signup" | "signin";
@@ -236,7 +260,6 @@ export function GoalOnboardingOverlay() {
   const {
     authUser,
     supabaseReady,
-    isKnownUser,
     isRedoingOnboarding,
     userProfile,
     weightUnit,
@@ -254,18 +277,15 @@ export function GoalOnboardingOverlay() {
     cancelRedoOnboarding,
   } = useTracker();
 
-  const shouldDefaultToSignIn =
-    !authUser && !isRedoingOnboarding && isKnownUser;
-
-  const [mode, setMode] = useState<ScreenMode>(() =>
-    shouldDefaultToSignIn ? "auth" : "choose"
-  );
+  // Always show the "Welcome To CaloriePulse" home page first when signed out
+  const [mode, setMode] = useState<ScreenMode>("choose");
   const [authIntent, setAuthIntent] = useState<AuthIntent>("signin");
   const [returnMode, setReturnMode] = useState<ScreenMode>("choose");
 
-  // Guided Setup (6 Figma steps) — ZERO prefilled inputs and ZERO auto-selected answers
-  const [step, setStep] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
+  // Guided Setup (7 Figma steps) — ZERO prefilled inputs and ZERO auto-selected answers
+  const [step, setStep] = useState<GuidedStep>(1);
   const [primaryGoal, setPrimaryGoal] = useState<PrimaryGoal | null>(null);
+  const [gender, setGender] = useState<Gender | null>(null);
   const [age, setAge] = useState("");
   const [heightCm, setHeightCm] = useState("");
   const [currentWeight, setCurrentWeight] = useState("");
@@ -353,6 +373,7 @@ export function GoalOnboardingOverlay() {
 
   const canAdvanceCurrentStep = canAdvanceGuidedStep(step, {
     primaryGoal,
+    gender,
     age,
     heightCm,
     currentWeight: toKgValue(currentWeight),
@@ -363,7 +384,8 @@ export function GoalOnboardingOverlay() {
   });
 
   const handleCalculateGuided = async () => {
-    if (!primaryGoal || !activityLevel || !mealFrequency || !sleepHours) return;
+    if (!primaryGoal || !gender || !activityLevel || !mealFrequency || !sleepHours)
+      return;
     setPlanError(null);
     setIsCalculating(true);
 
@@ -379,6 +401,7 @@ export function GoalOnboardingOverlay() {
         body: JSON.stringify({
           mode: "form",
           profile: {
+            gender,
             age: parsedAge,
             heightCm: parsedHeight,
             currentWeightKg: parsedCurrentKg,
@@ -639,11 +662,11 @@ export function GoalOnboardingOverlay() {
     if (step === 1) {
       setMode("choose");
     } else {
-      setStep((prev) => (prev - 1) as 1 | 2 | 3 | 4 | 5 | 6);
+      setStep((prev) => (prev - 1) as GuidedStep);
     }
   };
 
-  const isOrangeStep = mode === "guided" && step === 3;
+  const isOrangeStep = mode === "guided" && step === 4;
   const isWelcome = mode === "choose";
 
   const weightMin = weightUnit === "lbs" ? 66 : 30;
@@ -810,11 +833,11 @@ export function GoalOnboardingOverlay() {
               role="progressbar"
               aria-label="Onboarding progress"
               aria-valuemin={1}
-              aria-valuemax={6}
+              aria-valuemax={TOTAL_ASSESSMENT_STEPS}
               aria-valuenow={step}
               className="rounded-[11px] bg-[#DBEAFE] px-3 py-1.5 text-xs font-semibold text-[#2563EB] tabular-nums"
             >
-              {step} of 6
+              {step} of {TOTAL_ASSESSMENT_STEPS}
             </span>
           </header>
 
@@ -875,15 +898,77 @@ export function GoalOnboardingOverlay() {
                 </>
               )}
 
-              {/* STEP 2 OF 6: AGE VERTICAL WHEEL (FIGMA 4:2488) */}
+              {/* STEP 2 OF 7: GENDER (MALE / FEMALE FOR MIFFLIN-ST JEOR BMR) */}
               {step === 2 && (
+                <>
+                  <div className="text-center">
+                    <h1 className="text-[28px] leading-[1.2] font-bold tracking-tight text-[#111214]">
+                      What&apos;s your gender?
+                    </h1>
+                    <p className="mt-1.5 text-sm text-[#676C75]">
+                      Helps personalize your daily calorie &amp; macro baseline.
+                    </p>
+                  </div>
+
+                  <div className="space-y-3 pt-2">
+                    {GENDER_CARDS.map((card) => {
+                      const selected = gender === card.id;
+                      return (
+                        <button
+                          key={card.id}
+                          type="button"
+                          onClick={() => setGender(card.id)}
+                          aria-pressed={selected}
+                          className={`flex w-full items-center gap-4 rounded-[22px] px-4 py-4 text-left transition-all active:scale-[0.99] ${
+                            selected
+                              ? "bg-[#F97316] text-white ring-4 ring-[#F97316]/25"
+                              : "bg-[#F3F3F4] text-[#111214] hover:bg-[#EAEBEF]"
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`flex size-14 shrink-0 items-center justify-center rounded-[18px] text-2xl font-bold ${
+                              selected
+                                ? "bg-white/20 text-white"
+                                : "bg-white text-[#F97316] shadow-xs"
+                            }`}
+                          >
+                            {card.symbol}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p
+                              className={`text-lg font-bold ${
+                                selected ? "text-white" : "text-[#111214]"
+                              }`}
+                            >
+                              {card.title}
+                            </p>
+                            <p
+                              className={`mt-0.5 text-xs leading-snug ${
+                                selected ? "text-white/85" : "text-[#676C75]"
+                              }`}
+                            >
+                              {card.subtitle}
+                            </p>
+                          </div>
+                          <OptionRadio selected={selected} />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+
+              {/* STEP 3 OF 7: AGE VERTICAL SCROLL WHEEL (FIGMA 4:2488) */}
+              {step === 3 && (
                 <>
                   <div className="text-center">
                     <h1 className="text-[28px] leading-[1.2] font-bold tracking-tight text-[#111214]">
                       What&apos;s your Age?
                     </h1>
                     <p className="mt-1.5 text-sm text-[#676C75]">
-                      Tap a number or type your age to personalize your BMR.
+                      Scroll up or down to pick your age and personalize your
+                      BMR.
                     </p>
                   </div>
 
@@ -891,16 +976,15 @@ export function GoalOnboardingOverlay() {
                 </>
               )}
 
-              {/* STEP 3 OF 6: WEIGHT & HEIGHT — FULL PULSE ORANGE RULER SCREEN (FIGMA 4:2544) */}
-              {step === 3 && (
+              {/* STEP 4 OF 7: WEIGHT & HEIGHT — FULL PULSE ORANGE HORIZONTAL SCROLL RULERS (FIGMA 4:2544) */}
+              {step === 4 && (
                 <>
                   <div className="text-center">
-                    <h1 className="text-[28px] leading-[1.2] font-bold tracking-tight text-white">
-                      What&apos;s your current weight right now?
+                    <h1 className="text-[26px] leading-[1.2] font-bold tracking-tight text-white">
+                      What&apos;s your weight &amp; height?
                     </h1>
                     <p className="mt-1 text-xs font-medium text-white/85">
-                      Enter your weight, height &amp; target weight to compute
-                      exact macros.
+                      Slide each ruler left or right to compute exact macros.
                     </p>
                   </div>
 
@@ -926,7 +1010,7 @@ export function GoalOnboardingOverlay() {
                     })}
                   </div>
 
-                  {/* Ruler 1: Current Weight */}
+                  {/* Ruler 1: Current Weight (horizontal scroll left/right) */}
                   <MetricRulerCard
                     id="onb-current-weight"
                     label="Current Weight"
@@ -941,7 +1025,7 @@ export function GoalOnboardingOverlay() {
                     onChange={setCurrentWeight}
                   />
 
-                  {/* Ruler 2: Height */}
+                  {/* Ruler 2: Height (horizontal scroll left/right) */}
                   <MetricRulerCard
                     id="onb-height"
                     label="Height"
@@ -956,37 +1040,25 @@ export function GoalOnboardingOverlay() {
                     onChange={setHeightCm}
                   />
 
-                  {/* Target Weight Tile */}
-                  <div className="rounded-[20px] border border-white/25 bg-white/15 px-4 py-3">
-                    <Label
-                      htmlFor="onb-target-weight"
-                      className="text-xs font-semibold text-white/90"
-                    >
-                      Target Weight ({weightUnit})
-                    </Label>
-                    <div className="mt-1 flex items-baseline gap-2">
-                      <input
-                        id="onb-target-weight"
-                        type="number"
-                        step="0.5"
-                        inputMode="decimal"
-                        min={weightMin}
-                        max={weightMax}
-                        placeholder={weightUnit === "lbs" ? "155" : "70.0"}
-                        value={targetWeight}
-                        onChange={(e) => setTargetWeight(e.target.value)}
-                        className="w-full bg-transparent text-3xl font-bold text-white tabular-nums placeholder:text-white/45 focus:outline-none"
-                      />
-                      <span className="text-sm font-semibold text-white/80">
-                        {weightUnit}
-                      </span>
-                    </div>
-                  </div>
+                  {/* Ruler 3: Target Weight (horizontal scroll left/right) */}
+                  <MetricRulerCard
+                    id="onb-target-weight"
+                    label={`Target Weight (${weightUnit})`}
+                    unit={weightUnit}
+                    value={targetWeight}
+                    placeholder={weightUnit === "lbs" ? "155" : "70.0"}
+                    min={weightMin}
+                    max={weightMax}
+                    step={0.5}
+                    decimals={1}
+                    emptySeed={weightUnit === "lbs" ? 155 : 70}
+                    onChange={setTargetWeight}
+                  />
                 </>
               )}
 
-              {/* STEP 4 OF 6: FITNESS LEVEL ARC GAUGE (FIGMA 4:2664) */}
-              {step === 4 && (
+              {/* STEP 5 OF 7: FITNESS LEVEL ARC GAUGE (FIGMA 4:2664) */}
+              {step === 5 && (
                 <>
                   <div className="text-center">
                     <h1 className="text-[28px] leading-[1.2] font-bold tracking-tight text-[#111214]">
@@ -1004,8 +1076,8 @@ export function GoalOnboardingOverlay() {
                 </>
               )}
 
-              {/* STEP 5 OF 6: EATING HABITS & SLEEP RECOVERY */}
-              {step === 5 && (
+              {/* STEP 6 OF 7: EATING HABITS & SLEEP RECOVERY */}
+              {step === 6 && (
                 <>
                   <div className="text-center">
                     <h1 className="text-[26px] leading-[1.2] font-bold tracking-tight text-[#111214]">
@@ -1094,8 +1166,8 @@ export function GoalOnboardingOverlay() {
                 </>
               )}
 
-              {/* STEP 6 OF 6: SELECT YOUR AVATAR (FIGMA 10:2960) */}
-              {step === 6 && (
+              {/* STEP 7 OF 7: SELECT YOUR AVATAR (FIGMA 10:2960) */}
+              {step === 7 && (
                 <>
                   <div className="text-center">
                     <h1 className="text-[28px] leading-[1.2] font-bold tracking-tight text-[#111214]">
@@ -1132,13 +1204,11 @@ export function GoalOnboardingOverlay() {
 
             {/* Bottom Full-Width Continue CTA matching Figma 4:2863, 4:2488, 4:2544, 4:2664, 10:2960 */}
             <div className="pt-6">
-              {step < 6 ? (
+              {step < TOTAL_ASSESSMENT_STEPS ? (
                 <button
                   type="button"
                   disabled={!canAdvanceCurrentStep}
-                  onClick={() =>
-                    setStep((prev) => (prev + 1) as 1 | 2 | 3 | 4 | 5 | 6)
-                  }
+                  onClick={() => setStep((prev) => (prev + 1) as GuidedStep)}
                   className={`flex h-14 w-full items-center justify-center gap-2.5 rounded-[20px] px-6 text-base font-semibold transition-all active:scale-[0.99] disabled:opacity-40 ${
                     isOrangeStep
                       ? "bg-white text-[#111214] shadow-lg hover:bg-white/95"

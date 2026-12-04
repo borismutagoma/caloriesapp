@@ -1,4 +1,5 @@
 import type {
+  Gender,
   MealIngredient,
   PrimaryGoal,
   WeightEntry,
@@ -118,6 +119,7 @@ export function computeMacroProgress(consumed: number, target: number) {
 
 export interface GuidedStepValidationInput {
   primaryGoal: PrimaryGoal | null;
+  gender: Gender | null;
   age: string;
   heightCm: string;
   currentWeight: string;
@@ -128,15 +130,16 @@ export interface GuidedStepValidationInput {
 }
 
 export function canAdvanceGuidedStep(
-  step: 1 | 2 | 3 | 4 | 5 | 6,
+  step: 1 | 2 | 3 | 4 | 5 | 6 | 7,
   state: GuidedStepValidationInput
 ): boolean {
   if (step === 1) return state.primaryGoal !== null;
-  if (step === 2) {
+  if (step === 2) return state.gender !== null;
+  if (step === 3) {
     const a = Number(state.age);
     return state.age.trim() !== "" && a >= 14 && a <= 100;
   }
-  if (step === 3) {
+  if (step === 4) {
     const h = Number(state.heightCm);
     const cw = Number(state.currentWeight);
     const tw = Number(state.targetWeight);
@@ -152,13 +155,13 @@ export function canAdvanceGuidedStep(
       tw <= 250
     );
   }
-  if (step === 4) return state.activityLevel.trim() !== "";
-  if (step === 5) {
+  if (step === 5) return state.activityLevel.trim() !== "";
+  if (step === 6) {
     return (
       state.mealFrequency.trim() !== "" && state.sleepHours.trim() !== ""
     );
   }
-  if (step === 6) return true; // Avatar choice is optional or user-selected
+  if (step === 7) return true; // Avatar choice is optional or user-selected
   return false;
 }
 

@@ -55,4 +55,24 @@ describe("MetricRulerCard", () => {
     fireEvent.click(screen.getByLabelText("Increase Current Weight"));
     expect(input.value).toBe("250.0");
   });
+
+  it("updates value smoothly when horizontally scrolling the ruler left or right", async () => {
+    render(<Harness />);
+
+    const input = screen.getByLabelText("Current Weight") as HTMLInputElement;
+    const scroller = screen.getByTestId("test-weight-ruler-scroll");
+
+    // Wait past the initial silent programmatic mount positioning (60ms)
+    await new Promise((r) => setTimeout(r, 90));
+
+    // TICK_GAP = 12px, min = 30, step = 0.5 -> index 100 = 80.0 kg -> scrollLeft = 1200px
+    Object.defineProperty(scroller, "scrollLeft", {
+      value: 1200,
+      writable: true,
+      configurable: true,
+    });
+    fireEvent.scroll(scroller);
+
+    expect(input.value).toBe("80.0");
+  });
 });
